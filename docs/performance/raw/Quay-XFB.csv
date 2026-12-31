@@ -1,0 +1,8 @@
+prueba,id,imagenes_comparadas,huellas_distintas,entradas_comparables,cambio_camara,cambio_matrices,cambio_lotes
+entrada,0x107,60,0,50,0,0,0
+entrada,0x108,60,0,60,0,0,0
+entrada,0x201,60,0,59,0,0,0
+entrada,0x402,60,0,59,0,0,0
+entrada,0x502,60,0,58,0,0,0
+entrada,0x506,60,0,59,0,0,0
+muelle,0x107,192,0,142,0,0,0

@@ -45,6 +45,10 @@ En **The Gunboat Graveyard**, el juego pedía casi 1,86 MB de audio durante el r
 
 También se corrigió una espera de GX al dibujar varias instancias de la misma geometría. La segunda instancia puede usar un búfer temporal mientras la GPU termina de leer el primero. Se conservan los triángulos, las luces, las sombras y la salida de 640 × 480.
 
+### Prueba más reciente · Mallas pequeñas
+
+En [nueve ensayos de envío a GX](docs/performance/gx.md) se compararon distintos tamaños de lote. Al bajar el límite de 36 a 18 índices, coincidieron las huellas de los 552 cuadros revisados. Burning Rubber perdió capacidad sin espera vertical, así que el motor mantiene el límite de 36. El [nuevo ejecutor de pruebas](docs/BUILD.md#automatizar-la-batería-de-diez-recorridos) permite repetir las diez rutas con una sola orden y comparar alternativas sin modificar la compilación de juego.
+
 ### Mapas que aún necesitan trabajo
 
 | Mapa | Media sin espera | Cuadros con más de 16,67 ms de trabajo al sincronizar |

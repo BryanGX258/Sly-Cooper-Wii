@@ -80,6 +80,23 @@ python -B wii/test/capacity.py LocalCapPier 246
 
 Los CSV quedan en `wii/engine/out/`. Para medir las entradas de los 43 mapas y tres pantallas auxiliares, omite `--run-in` y `--ids 0x107` y emplea 64 cuadros en el lanzador y en el análisis. El [informe técnico](performance/muelle.md) detalla los demás tramos y los límites de las pruebas.
 
+## Automatizar la batería de diez recorridos
+
+Con la copia privada ya preparada, el motor compilado, la imagen de **pruebas** creada y Dolphin configurado como en la sección anterior, vuelve a la raíz del repositorio público. [run_benchmarks.py](../tools/run_benchmarks.py) ejecuta las cinco rutas sincronizadas y las cinco sin espera de vídeo.
+
+```powershell
+python -B tools/run_benchmarks.py D:\SlyPrivado Lote01 --plan
+python -B tools/run_benchmarks.py D:\SlyPrivado Lote01
+python -B tools/run_benchmarks.py D:\SlyPrivado Lote01 --verify-only --require-60 --require-75
+```
+
+- `--plan` permite revisar las 24 órdenes sin iniciar la compilación ni Dolphin. Quita esa opción para ejecutar el plan.
+- Usa un prefijo nuevo para cada prueba. La herramienta rehúsa reemplazar tablas, ejecutables de perfiles o carpetas de usuario ya existentes. Los compiladores de diagnóstico sí reutilizan objetos temporales. Ejecuta una sola batería a la vez.
+- `--verify-only` comprueba diez CSV existentes en el espacio privado. Valida las escenas, los conteos, las columnas y la relación entre duración y FPS. Se exigen 4.494 intervalos por serie. Los parámetros `--require-60` y `--require-75` hacen fallar el control de rendimiento si se incumple el objetivo indicado.
+- La opción `--index-min 18` permite probar el [envío de mallas pequeñas](performance/gx.md) en un objeto de diagnóstico independiente. También admite 12, 24 y 36. Usa una copia privada preparada con la revisión que incluya esta opción. Conserva el prefijo y el comando junto con las condiciones de cada prueba.
+
+La batería genera datos privados de desarrollo. Ninguna opción crea un lanzamiento o sube archivos.
+
 ## Revisar los resultados publicados sin compilar
 
 Desde la raíz del repositorio público se puede volver a calcular el informe sin ISO, emulador ni paquetes adicionales.

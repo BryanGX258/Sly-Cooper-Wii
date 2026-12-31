@@ -6,7 +6,30 @@ import sys, re
 here=Path(__file__).resolve().parent
 sys.path.insert(0,str(here.parent/'engine'))
 import make,link
+def index_probe(make, threshold):
+ # Recompile a dedicated QA object. Keep the normal render source and object intact.
+ src=Path('Sly1-Release/render.cpp').read_text(encoding='utf8')
+ key=' if(indexed&&n>=36){'
+ if src.count(key)!=1:raise ValueError('Unexpected indexed draw path')
+ src=src.replace(key,' if(indexed&&n>='+str(threshold)+'){')
+ path=Path('Sly1-Release/qa_index.cpp')
+ path.write_text(src,encoding='utf8')
+ args=['-include','pch.h','-O3','-fno-math-errno','-fno-trapping-math']
+ if make.use(args+['-c',str(path),'-o','objects/qa_index.o'],'qa_index').returncode:
+  raise RuntimeError(Path('logs/qa_index.log').read_text(errors='replace')[-1200:])
+
 def build(campaign=False):
+ threshold=None
+ if '--index-min' in sys.argv:
+  i=sys.argv.index('--index-min')
+  if i+1>=len(sys.argv) or sys.argv[i+1] not in ('12','18','24','36'):
+   raise ValueError('Expected --index-min 12, 18, 24 or 36')
+  threshold=int(sys.argv[i+1])
+  allowed={'--sweep','--run-in','--capacity','--dual','--xfb','--inputs','--lockstep','--index-min',str(threshold)}
+  if (set(sys.argv[1:])-allowed or sys.argv.count('--index-min')!=1 or
+      ('--sweep' in sys.argv)==('--dual' in sys.argv) or
+      ('--sweep' in sys.argv and {'--xfb','--inputs','--lockstep'} & set(sys.argv))):
+   raise ValueError('Use --index-min with a normal --sweep or --dual --lockstep --xfb')
  main=Path('Sly1-Release/main.cpp').read_text(encoding='utf8')
  assert 'qaButtons' not in main and 'cane_mark(' not in main
  src=(make.here/'wii_host.c').read_text()
@@ -208,7 +231,7 @@ void qaRun(){
  if '--dual' in sys.argv:
   if '--xfb' not in sys.argv:raise ValueError('Use --dual with --lockstep --xfb')
   import dual
-  dual.instrument(make)
+  dual.instrument(make,threshold)
   if '--inputs' in sys.argv:
    # Reuse the 12 timing bytes. --xfb still keeps its eight-frame window.
    main='extern "C" unsigned qaInput[3];\n'+main
@@ -285,6 +308,9 @@ void qaRun(){
    print(Path('logs/'+n+'.log').read_text(errors='replace')[-2200:])
    raise SystemExit(1)
  rep={'main':'qa_main','wii_host':'qa_host'}
+ if threshold and '--sweep' in sys.argv:
+  index_probe(make,threshold)
+  rep['render']='qa_index'
  if '--heap' in sys.argv:rep['arena']='qa_heap'
  if campaign:rep['fmv']='qa_movie'
  if '--lockstep' in sys.argv:

@@ -81,6 +81,12 @@ Una media favorable puede ocultar cuadros lentos. Los resultados de Dolphin corr
 
 Se prepararon seis etiquetas de archivo, de `historia/0.1` a `historia/0.5-p2`. La rama `main` contiene el desarrollo posterior y la guía de compilación. Las fechas de Git corresponden a la importación. Para comparar dos etapas, usa por ejemplo `git diff historia/0.3 historia/0.4 -- wii`. El índice de archivos describe los cortes originales. Después se añadió `desktop_refs.json` con el inventario de 102 referencias de PC para poder repetir la auditoría de símbolos, además de documentación, capturas y comprobaciones de las mediciones.
 
+## Ensayos de lotes pequeños y verificación de rendimiento
+
+- [Resultados de nueve variantes](docs/performance/gx.md), con los CSV de trabajo por cuadro, las pasadas sin espera disponibles, ventanas emparejadas y comparación de vídeo en Dolphin.
+- [levels.py](wii/test/levels.py) genera un objeto de diagnóstico para comparar umbrales de 12, 18, 24 o 36 índices. [dual.py](wii/test/dual.py) permite comparar imágenes a reloj fijo en el mismo ejecutable. El motor ordinario conserva 36.
+- [run_benchmarks.py](tools/run_benchmarks.py) prepara las diez rutas desde una carpeta privada o verifica resultados ya existentes. Comprueba identidad de mapas, muestras y tiempos antes de calcular las medias ponderadas.
+
 ## Cómo leer el historial de fuentes
 
 - Los cortes se prepararon mediante una lista de archivos permitidos. Quedaron fuera el disco, sus datos extraídos, los ejecutables, las partidas, las copias de proyectos externos, los archivos generados por la compilación y los empaquetadores de distribución.

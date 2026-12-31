@@ -10,6 +10,8 @@ Las pruebas cubren fragmentos de la edición PAL SCES-50917 con salida Wii NTSC 
 
 [Versión por mapa](versiones.csv) · [Todos los barridos](entradas.csv) · [Resultados actuales](actual.csv) · [Detalle de recorridos](tramos.csv) · [Registros completos de Foam](raw/) · [Informe del muelle](muelle.md) · [Informes previos](../reports/)
 
+[Ensayos posteriores de mallas pequeñas y control de imagen](gx.md). Son pruebas parciales de diagnóstico. Las tablas de este informe usan la última batería completa del motor activo.
+
 ## Resultados actuales por mapa
 
 Cada fila combina una entrada de 38 intervalos y, en doce mapas, una segunda prueba de 220. The Gunboat Graveyard añade otros 220 en movimiento con dos secuencias de doble salto. El promedio se calcula dividiendo el total de cuadros entre la suma de sus duraciones.

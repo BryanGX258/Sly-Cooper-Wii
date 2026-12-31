@@ -2,7 +2,7 @@
 from pathlib import Path
 import sys
 
-def instrument(make):
+def instrument(make,threshold=None):
     raster=(make.here/'raster.c').read_text(encoding='utf8')
     branch='if(!gx_repoint(lastTex[slot],id,slot)&&!bind(id,slot))'
     assert raster.count(branch)==1
@@ -68,7 +68,13 @@ static void qaHash(unsigned &h,const void* ptr,unsigned size){
     replace(' if(distinct<=1024&&', ' if(!(qaDirect&4)&&distinct<=1024&&')
     replace('     begin+=float(begin)<startX;', '     if(qaDirect&4)begin=int(ceilf(startX));else begin+=float(begin)<startX;')
     replace(' if(streaming)indexed=&streamBatch;', ' if(!(qaDirect&4)&&streaming)indexed=&streamBatch;')
-    replace(' if(indexed&&n>=36){',' if(!(qaDirect&1)&&indexed&&n>=36){')
+    if threshold is None:
+        replace(' if(indexed&&n>=36){',' if(!(qaDirect&1)&&indexed&&n>=36){')
+    else:
+        # With an explicit cutoff, mode direct selects the stock policy
+        # in this very same binary. Other switches retain their usual meaning.
+        replace(' if(indexed&&n>=36){',
+                ' if(indexed&&n>=((qaDirect&1)?36u:'+str(threshold)+'u)){')
     key=' unsigned ix=(uintptr_t(&s)*2654435761u)>>21;'
     replace(key,key+'''
  if(qaDirect&2){
