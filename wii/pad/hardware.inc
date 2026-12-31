@@ -7,6 +7,27 @@ static SelectChord modifiers[8];
 static bool wiiStarted;
 static bool homeRequested;
 
+// Only these actors read JOYID_Left for driving and JOYID_Right for
+// aiming independently. A map can switch actors during play, so inspect
+// the current one on each poll. FCanDrawBinoc also excludes wipes, the
+// active prompt and the world map, even if UIS_Playing is still set.
+static bool WiiTwinStickActive()
+{
+#ifdef CANE_PAD_TEST
+    return false;
+#else
+    if(!g_psw || g_ui.uis!=UIS_Playing || !FCanDrawBinoc())return false;
+    const PO* player=PpoCur();
+    if(!player || !player->pvtlo)return false;
+    switch(player->pvtlo->cid){
+        case CID_ROV:
+        case CID_MGV:
+        case CID_TANK:return true;
+        default:return false;
+    }
+#endif
+}
+
 static void BuildGamepad(const wi::ControllerState& input, Kind kind, SelectChord& chord,
                          GLFWgamepadstate& out)
 {
@@ -17,11 +38,25 @@ static void BuildGamepad(const wi::ControllerState& input, Kind kind, SelectChor
     const bool shift=(mask & wi::Select)!=0;
     const bool classic=kind==Kind::Classic, gc=kind==Kind::GameCube;
     const bool nun=kind==Kind::Nunchuk;
+    constexpr unsigned directions=wi::DpadLeft|wi::DpadRight|wi::DpadUp|wi::DpadDown;
     mask &= ~wi::Select;
     if(nun){
         // The C and Z buttons are L1 and L2 upstream. Use Z as R1.
         if(mask & wi::L2){mask &= ~wi::L2;mask |= wi::R1;}
         l2=r2=0;
+        if(WiiTwinStickActive()){
+            if(!shift){
+                // The drive stick must stay neutral while aiming alone.
+                rx=x;ry=y;
+                x=int(bool(mask&wi::DpadRight))-int(bool(mask&wi::DpadLeft));
+                y=int(bool(mask&wi::DpadUp))-int(bool(mask&wi::DpadDown));
+                mask &= ~directions;
+            }else if(x*x+y*y>g_controllerDeadzone*g_controllerDeadzone){
+                // Minus reverses the layout, including when driving alone.
+                // Avoid opening the map on release of a used modifier.
+                chord.used=true;
+            }
+        }
     }
     if(gc){
         // Never perform two PS2 actions from one GameCube shoulder click.
@@ -48,7 +83,6 @@ static void BuildGamepad(const wi::ControllerState& input, Kind kind, SelectChor
                 if(l2>.10f||r2>.10f)chord.used=true;
             }
         }else{
-            const unsigned directions=wi::DpadLeft|wi::DpadRight|wi::DpadUp|wi::DpadDown;
             if(mask&directions){
                 rx=int(bool(mask&wi::DpadRight))-int(bool(mask&wi::DpadLeft));
                 ry=int(bool(mask&wi::DpadUp))-int(bool(mask&wi::DpadDown));

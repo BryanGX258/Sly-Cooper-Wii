@@ -3,13 +3,16 @@ void DrawDysh(RPL* r){
  auto d=r->pdysh;if(!d||!d->pshadowGen||d->shadowLayer<0)return;
  if(dyn>=8){d->shadowTex=0;return;}
  // Collapse each silhouette into an I8 texture, including the original skin matrices.
- static unsigned char mask[128*128];memset(mask,0,sizeof mask);
+ alignas(32) static unsigned char mask[128*128];memset(mask,0,sizeof mask);
  auto m=d->pshadowGen->matWorldToUv*r->ro.model;
  static std::vector<vec3> uv;
  for(auto& g:d->globset.aglob)for(auto& s:g.asubglob){
-  uv.resize(s.vertices.size());
-  for(unsigned i=0;i<uv.size();++i){
-   const auto& v=s.vertices[i];
+  const unsigned count=s.vertices.size();
+  if(!count||s.indices.empty())continue;
+  if(uv.size()<count)uv.resize(count);
+  const auto* src=s.vertices.data();
+  for(unsigned i=0;i<count;++i){
+   const auto& v=src[i];
    vec3 p=s.cibnd?skin(v.pos,nullptr,v.boneIndices,v.boneWeights,&d->globset):v.pos;
    vec4 q=m*vec4(p,1);
    uv[i]=vec3(vec2(q)*(128.f/(fabsf(q.w)>1e-6f?q.w:1e-6f)),v.color.a);
@@ -18,21 +21,23 @@ void DrawDysh(RPL* r){
    auto a=uv[tri.v1],b=uv[tri.v2],c=uv[tri.v3];
    float area=(b.x-a.x)*(c.y-a.y)-(c.x-a.x)*(b.y-a.y);
    if(!std::isfinite(area)||fabsf(area)<1e-6f)continue;
-   float invArea=1.f/area;
    vec2 lo=glm::clamp(vec2(glm::min(a,glm::min(b,c))),vec2(1),vec2(126));
    vec2 hi=glm::clamp(vec2(glm::max(a,glm::max(b,c))),vec2(1),vec2(126));
+   const bool flat=a.z==b.z&&a.z==c.z;
+   const unsigned char shade=flat?(unsigned char)byteval(a.z):0;
+   const int top=int(lo.y),bottom=int(hi.y);
+   float sample=top+.5f;
    // Clip one horizontal span per scanline for large, constant-opacity triangles.
    // Keep the barycentric path for small triangles and interpolated vertex alpha.
-   if(a.z==b.z&&a.z==c.z&&(hi.x-lo.x)*(hi.y-lo.y)>100.f){
+   if(flat&&(hi.x-lo.x)*(hi.y-lo.y)>100.f){
     if(a.y>b.y)std::swap(a,b);
     if(b.y>c.y)std::swap(b,c);
     if(a.y>b.y)std::swap(a,b);
     float ab=b.y>a.y?(b.x-a.x)/(b.y-a.y):0.f;
     float ac=(c.x-a.x)/(c.y-a.y);
     float bc=c.y>b.y?(c.x-b.x)/(c.y-b.y):0.f;
-    unsigned char shade=(unsigned char)byteval(a.z);
-    for(int y=int(lo.y);y<=int(hi.y);++y){
-     float sample=y+.5f;if(sample<a.y||sample>c.y)continue;
+    for(int y=top;y<=bottom;++y,sample+=1.f){
+     if(sample<a.y||sample>c.y)continue;
      float x0=a.x+(sample-a.y)*ac;
      float x1=sample<b.y?a.x+(sample-a.y)*ab:b.x+(sample-b.y)*bc;
      if(x1<x0)std::swap(x0,x1);
@@ -40,15 +45,28 @@ void DrawDysh(RPL* r){
      int begin=int(ceilf(std::max(1.f,x0-.5f))),end=int(std::min(126.f,x1-.5f));
      if(end>=begin)memset(mask+128*y+begin,shade,end-begin+1);
     }
-   }else for(int y=int(lo.y);y<=int(hi.y);++y)for(int x=int(lo.x);x<=int(hi.x);++x){
-    float dx=x+.5f-a.x,dy=y+.5f-a.y;
-    float u=(dx*(c.y-a.y)-dy*(c.x-a.x))*invArea,v=((b.x-a.x)*dy-(b.y-a.y)*dx)*invArea;
-    if(u>=0&&v>=0&&u+v<=1)mask[y*128+x]=(unsigned char)byteval(a.z+u*(b.z-a.z)+v*(c.z-a.z));
+   }else{
+    // Half-integer pixel centres are exact throughout this 128x128 grid.
+    // Advance those, not the barycentrics, so edge rounding cannot drift.
+    const float invArea=1.f/area;
+    const int left=int(lo.x),right=int(hi.x);
+    const float start=left+.5f;
+    for(int y=top;y<=bottom;++y,sample+=1.f){
+     const float dy=sample-a.y;
+     float sx=start;
+     auto* row=mask+y*128;
+     for(int x=left;x<=right;++x,sx+=1.f){
+      const float dx=sx-a.x;
+      float u=(dx*(c.y-a.y)-dy*(c.x-a.x))*invArea,v=((b.x-a.x)*dy-(b.y-a.y)*dx)*invArea;
+      if(u>=0&&v>=0&&u+v<=1)row[x]=flat?shade:(unsigned char)byteval(a.z+u*(b.z-a.z)+v*(c.z-a.z));
+     }
+    }
    }
   }
  }
  d->shadowTex=cane_shadow(dyn++,mask);
 }
+// precompute edge aliases
 void DrawCelBorder(RPLCEL* r){
  using namespace gxdraw;
  if(!r->pglob||!g_pcm)return;
@@ -57,16 +75,31 @@ void DrawCelBorder(RPLCEL* r){
  if(col.a<=0)return;
  unsigned rgba=pack(col);
  pts.clear();
- for(size_t i=0;i+3<g.edgePoints.size();i+=4){
+ struct EdgeProjection { unsigned draw,index; vec3 world;vec2 screen;bool clipped; };
+ static EdgeProjection projected[1024];
+ static unsigned draw;
+ if(!++draw){for(auto& p:projected)p.draw=0;++draw;}
+ const auto* points=g.edgePoints.data();
+ const size_t n=g.edgePoints.size();
+ const auto* aliases=mapping(g);
+ const bool skinned=set&&!g_fDisableSkin&&!set->boneMatrices.empty();
+ for(size_t i=0;i+3<n;i+=4){
   vec3 w[4];vec2 screen[4];bool back=false;
   for(unsigned j=0;j<4;j++){
-   const auto& e=g.edgePoints[i+j];
-   vec3 x=pose(vec3(e.position),nullptr,set,g,i+j);
-   x=skin(x,nullptr,e.boneIndices,e.boneWeights,set);
-   w[j]=vec3(r->rocel.model*vec4(x,1));
-   vec4 q=g_pcm->matWorldToClip*vec4(w[j],1);
-   if(q.w<=0){back=true;break;}
-   screen[j]=vec2(q)/q.w;
+   const unsigned index=aliases?aliases[i+j]:i+j;
+   const auto& e=points[index];
+   auto& hit=projected[index&1023];
+   if(hit.draw!=draw||hit.index!=index){
+    vec3 x=pose(vec3(e.position),nullptr,set,g,index);
+    if(skinned)x=skin(x,nullptr,e.boneIndices,e.boneWeights,set);
+    hit.world=vec3(r->rocel.model*vec4(x,1));
+    vec4 q=g_pcm->matWorldToClip*vec4(hit.world,1);
+    hit.draw=draw;hit.index=index;hit.clipped=q.w<=0;
+    if(!hit.clipped)hit.screen=vec2(q)/q.w;
+   }
+   if(hit.clipped){back=true;break;}
+   w[j]=hit.world;
+   screen[j]=hit.screen;
   }
   if(back)continue;
   auto cross=[](vec2 x,vec2 y){return x.x*y.y-x.y*y.x;};
@@ -80,6 +113,7 @@ void DrawCelBorder(RPLCEL* r){
 }
 void DrawSw(SW* psw,CM* pcm){
  using namespace gxdraw;
+ ByteStoreScope cast;
  SortRenderRpl();PrepareSwLights(psw,pcm);begin_bake();setupFog();
  auto pass=[](auto& q,int& count,int bm,int zm,int depth,int cut=0){
   blend=bm;zWrite=zm;zTest=depth;cutoff=cut;

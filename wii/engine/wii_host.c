@@ -40,11 +40,18 @@ void cane_vi(void){
  GX_CopyDisp(MEM_K0_TO_K1(framebuffer[1]),1);GX_DrawDone();
 }
 int cane_alive(void){return SYS_MainLoop();}
+// Draw the next EFB while VI latches the previous XFB. Never submit over a
+// pending page or copy to the buffer being scanned out. Keep GX_DrawDone:
+// vertices, shadow maps and texture storage can be reused on return.
+static void awaitPage(void){
+ while(VIDEO_GetCurrentFramebuffer()!=VIDEO_GetNextFramebuffer())VIDEO_WaitVSync();
+}
 void cane_sync(void){GX_DrawDone();}
 static char status_line[200];
 void wii_status(const char* s){snprintf(status_line,sizeof(status_line),"%s",s);}
 void cane_mark(const char* label){
  static unsigned counter;
+ awaitPage();
  void *dst=MEM_K0_TO_K1(framebuffer[page^=1]);
  GX_CopyDisp(dst,1);GX_DrawDone();
  console_init(dst,16,32,608,416,1280);
@@ -55,6 +62,7 @@ void cane_mark(const char* label){
 #include "profiler.inc"
 #endif
 void wii_error(const char* s){
+ awaitPage();
  void *dst=MEM_K0_TO_K1(framebuffer[page^=1]);
  GX_CopyDisp(dst,1);GX_DrawDone();
  VIDEO_ClearFrameBuffer(&mode,dst,COLOR_BLACK);
@@ -65,6 +73,7 @@ void wii_error(const char* s){
  for(int i=0;i<520&&SYS_MainLoop();i++)VIDEO_WaitVSync();
 }
 void cane_flip(float r,float g,float b){
+ awaitPage();
  void *dst=MEM_K0_TO_K1(framebuffer[page^=1]);
  GX_SetCopyClear((GXColor){r*255,g*255,b*255,255},0xffffff);
  GX_SetColorUpdate(1);GX_SetZMode(1,GX_LEQUAL,1);
@@ -74,5 +83,5 @@ void cane_flip(float r,float g,float b){
   console_init(dst,16,32,608,416,1280);
   printf("\x1b[19;0H%s",status_line);fflush(stdout);
  }
- VIDEO_SetNextFramebuffer(dst);VIDEO_Flush();VIDEO_WaitVSync();
+ VIDEO_SetNextFramebuffer(dst);VIDEO_Flush();
 }

@@ -169,10 +169,12 @@
   ]
  ],
  "wii/engine/check_save.py": [],
+ "wii/engine/colors05.inc": [],
  "wii/engine/console.c": [],
  "wii/engine/diagnose.py": [],
  "wii/engine/display.c": [],
  "wii/engine/draw.inc": [],
+ "wii/engine/edgemap.inc": [],
  "wii/engine/fields.py": [
   [
    "src/Sly1-Release/pnt.cpp",
@@ -757,6 +759,7 @@
  "wii/engine/raster.c": [],
  "wii/engine/raster.hpp": [],
  "wii/engine/renderer.py": [],
+ "wii/engine/rigid05.inc": [],
  "wii/engine/saving.py": [
   [
    "src/Sly1-Release/save.cpp",
@@ -768,6 +771,149 @@
      10,
      11,
      ""
+    ]
+   ]
+  ]
+ ],
+ "wii/engine/sim05.py": [
+  [
+   "src/Sly1-Release/light.cpp",
+   16128,
+   16206,
+   "85b967b3da4d66630fbdf0b45db890b61eeffd13c79a7d860870388dd3f4efef",
+   [
+    [
+     72,
+     74,
+     "\n            "
+    ]
+   ]
+  ],
+  [
+   "src/Sly1-Release/light.cpp",
+   20964,
+   21047,
+   "57846f1f006093e4d2a46aed1ea849628a7e6840404a938f92e1c6c27d7c7ea5",
+   [
+    [
+     1,
+     8,
+     "\n                    "
+    ],
+    [
+     28,
+     34,
+     " "
+    ],
+    [
+     35,
+     42,
+     "\n                        "
+    ],
+    [
+     57,
+     64,
+     "\n                        "
+    ],
+    [
+     70,
+     76,
+     "\n                    "
+    ],
+    [
+     77,
+     82,
+     "\n                "
+    ]
+   ]
+  ],
+  [
+   "src/Sly1-Release/light.cpp",
+   20770,
+   20843,
+   "fb6168b78d46beae3b7e24a7bf823c1b8c50b98c497c9ae8e68b4de8e8adc760",
+   [
+    [
+     2,
+     8,
+     "\n                            "
+    ],
+    [
+     35,
+     41,
+     "\n                            "
+    ],
+    [
+     57,
+     64,
+     " "
+    ]
+   ]
+  ],
+  [
+   "src/Sly1-Release/font.cpp",
+   6189,
+   6234,
+   "f89cb320a528a4a2a7c40f5b8f9cc690a91470fd33e851f8326bf89d6b440128",
+   [
+    [
+     1,
+     5,
+     "\n                    "
+    ],
+    [
+     32,
+     35,
+     " "
+    ],
+    [
+     36,
+     40,
+     "\n                        "
+    ]
+   ]
+  ],
+  [
+   "src/Sly1-Release/alo.cpp",
+   89494,
+   89538,
+   "807f00c6bc15aa113c767283219caadad3901c2f8e7d7b52ba767a302c44f819",
+   [
+    [
+     8,
+     10,
+     "\\n\\t"
+    ],
+    [
+     23,
+     26,
+     "\\n\\n\\t"
+    ]
+   ]
+  ],
+  [
+   "src/Sly1-Release/alo.cpp",
+   96668,
+   96720,
+   "0663a75c0caaa4165dee3a0cfc92244c2e2557d170ad9ec6c87d6b31d3274267",
+   [
+    [
+     50,
+     51,
+     "\\n"
+    ]
+   ]
+  ],
+  [
+   "src/Sly1-Release/alo.cpp",
+   96668,
+   96720,
+   "0663a75c0caaa4165dee3a0cfc92244c2e2557d170ad9ec6c87d6b31d3274267",
+   [
+    [
+     50,
+     51,
+     "\\n"
     ]
    ]
   ]
@@ -997,9 +1143,9 @@
   ],
   [
    "src/Sly1-Release/Input.cpp",
-   42517,
-   42687,
-   "688567bead472af6d37a4944779c5a80d9dfc1c9ac826a55b3ebe62ce02eaf8f",
+   32466,
+   32569,
+   "5577cd018ab22783792831678510e2f978c0e5b7d146e733af6111c99a2f5967",
    [
     [
      1,
@@ -1015,31 +1161,12 @@
      96,
      97,
      ""
-    ],
-    [
-     128,
-     129,
-     ""
-    ],
-    [
-     130,
-     131,
-     ""
-    ],
-    [
-     164,
-     165,
-     ""
-    ],
-    [
-     166,
-     167,
-     ""
     ]
    ]
   ]
  ],
  "wii/pad/hardware.inc": [],
+ "wii/pad/nunchuk.inc": [],
  "wii/storage/bis.cpp": [
   [
    "src/Sly1-Release/bis.cpp",
@@ -1228,8 +1355,13 @@
  "wii/test/jump_test.py": [],
  "wii/test/ledge.inc": [],
  "wii/test/levels.py": [],
+ "wii/test/mapbench.py": [],
+ "wii/test/meter05.inc": [],
+ "wii/test/meter05.py": [],
  "wii/test/mount.cpp": [],
  "wii/test/mount.py": [],
+ "wii/test/nunchuk.cpp": [],
+ "wii/test/pad05.py": [],
  "wii/test/readlevels.py": [],
  "wii/test/run.ps1": [],
  "wii/test/save_test.inc": [],

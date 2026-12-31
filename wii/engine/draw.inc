@@ -10,38 +10,75 @@ static inline float invlength(float d){
 static vec3 normal(vec3 v){
  float d=glm::dot(v,v);return d>1e-8f?v*invlength(d):vec3(0.f);
 }
+// rigid transforms
 static int dyn;
 // Consecutive geometry uses one camera until a callback changes projection or vertex format.
 static bool viewOpen;
 static void setupFog();
 static void openView(){if(!viewOpen){camera();setupFog();viewOpen=true;}}
 static void closeView(){if(viewOpen){cane_restore();viewOpen=false;}}
-static vec3 skin(vec3 x,vec3* n,const glm::uvec4& ids,vec4 w,const GLOBSET* set){
- if(!set||set->boneMatrices.empty()||g_fDisableSkin)return x;
- if(w.x==1.f&&w.y==0.f&&w.z==0.f&&w.w==0.f&&ids.x<set->boneMatrices.size()){
-  const auto& m=set->boneMatrices[ids.x];
-  if(n)*n=normal(glm::mat3(m)*(*n));
-  return vec3(m*vec4(x,1.f));
- }
- mat4 transform(0.f);float amount=0;
- for(int i=0;i<4;i++)if(w[i]&&ids[i]<set->boneMatrices.size()){
-  transform+=set->boneMatrices[ids[i]]*w[i];amount+=w[i];
+// Keep GLM's grouping for mat4 * position and mat3 * normal. The renderer
+// consumes XYZ only, so the fourth row of the blend is never needed.
+static inline __attribute__((always_inline)) vec3 applyBones(
+ vec3 x,vec3* n,vec3 a,vec3 b,vec3 c,vec3 d){
+ if(n)*n=normal((a*n->x+b*n->y)+c*n->z);
+ return (a*x.x+b*x.y)+(c*x.z+d);
+}
+// Keep the general four-influence path out of the rigid vertex loop. This
+// avoids saving the blend's nonvolatile FP registers on every rigid vertex.
+static __attribute__((noinline)) vec3 blendBones(vec3 x,vec3* n,const glm::uvec4& ids,
+ const vec4& w,const mat4* bones,unsigned count){
+ vec3 a(0.f),b(0.f),c(0.f),d(0.f);
+ float amount=0;
+ for(unsigned i=0;i<4;i++)if(w[i]&&ids[i]<count){
+  const mat4& m=bones[ids[i]];
+  a+=vec3(m[0])*w[i];b+=vec3(m[1])*w[i];
+  c+=vec3(m[2])*w[i];d+=vec3(m[3])*w[i];
+  amount+=w[i];
  }
  if(amount<=0)return x;
- if(n)*n=normal(glm::mat3(transform)*(*n));
- return vec3(transform*vec4(x,1.f));
+ return applyBones(x,n,a,b,c,d);
 }
-static vec3 pose(vec3 p,vec3* n,const GLOBSET* set,const GLOB& g,unsigned id){
- if(!set||g_fDisablePoses||!g.poseCount)return p;
- auto& displacements=n?g.poseDpos:g.edgePoseDpos;
- for(unsigned i=0;i<(unsigned)g.poseCount&&i<set->agPoses.size();i++){
-  unsigned k=id*g.poseCount+i;float w=set->agPoses[i];
-  if(!w||k>=displacements.size())continue;
-  p+=vec3(displacements[k])*w;
-  if(n&&k<g.poseDnormal.size())*n+=vec3(g.poseDnormal[k])*w;
+static inline __attribute__((always_inline)) vec3 skin(vec3 x,vec3* n,const glm::uvec4& ids,vec4 w,const GLOBSET* set){
+ if(!set||set->boneMatrices.empty()||g_fDisableSkin)return x;
+ const unsigned count=set->boneMatrices.size();
+ const auto* bones=set->boneMatrices.data();
+ if(!w.z&&!w.w){
+  if(!w.y&&!w.x)return x;
+  if((w.x==1.f&&!w.y)||(!w.x&&w.y==1.f)){
+   unsigned bone=w.x?ids.x:ids.y;
+   if(bone>=count)return x;
+   const mat4& m=bones[bone];
+   return applyBones(x,n,vec3(m[0]),vec3(m[1]),vec3(m[2]),vec3(m[3]));
+  }
+  if(w.x>0&&w.y>0&&ids.x<count&&ids.y<count){
+   const auto& l=bones[ids.x];const auto& r=bones[ids.y];
+   auto column=[&](int i){return vec3(l[i])*w.x+vec3(r[i])*w.y;};
+   return applyBones(x,n,column(0),column(1),column(2),column(3));
+  }
+ }
+ return blendBones(x,n,ids,w,bones,count);
+}
+static inline vec3 pose(vec3 p,vec3* n,const GLOBSET* set,const GLOB& g,unsigned id){
+ if(!g.poseCount||!set||g_fDisablePoses)return p;
+ const auto& displacements=n?g.poseDpos:g.edgePoseDpos;
+ const unsigned first=id*g.poseCount;
+ if(first>=displacements.size())return p;
+ const unsigned count=std::min({unsigned(g.poseCount),unsigned(set->agPoses.size()),
+                                unsigned(displacements.size()-first)});
+ const unsigned normals=n&&first<g.poseDnormal.size()?unsigned(g.poseDnormal.size()-first):0;
+ const auto* delta=displacements.data()+first;
+ const auto* dn=normals?g.poseDnormal.data()+first:nullptr;
+ const auto* weights=set->agPoses.data();
+ for(unsigned i=0;i<count;i++){
+  const float w=weights[i];
+  if(!w)continue;
+  p+=vec3(delta[i])*w;
+  if(i<normals)*n+=vec3(dn[i])*w;
  }
  return p;
 }
+// fast byte stores
 static float fogNear2, fogOffset, fogScale, fogMax;
 static unsigned fogRevision;
 static void setupFog(){
@@ -63,12 +100,12 @@ static void setupFog(){
   if(!++fogRevision)++fogRevision;
  }
 }
-static float fog(vec3 pos,const RO& op){
+static inline __attribute__((always_inline)) float fog(vec3 pos,const RO& op){
  vec3 delta=g_pcm->pos-pos;float zz=glm::dot(delta,delta);
  if(zz<=fogNear2)return 0;
  float inv=zz>1.e-8f?invlength(zz):1.e4f;
  float t=(g_fogType==1?fogOffset-inv:zz*inv-fogOffset)*fogScale;
- return sat(sat(t)*fogMax*(op.uFog>=.001f?op.uFog:1.f)*g_pcm->rgbaFog.a);
+ return clamp01(clamp01(t)*fogMax*(op.uFog>=.001f?op.uFog:1.f)*g_pcm->rgbaFog.a);
 }
 struct LocalLight{const LIGHTBLK* l;vec3 dir;float range2,weight;bool local;};
 static LocalLight nearLights[2*MAX_LIGHTS+1];
@@ -144,16 +181,26 @@ static void illuminate(Point& dst,vec3 n,vec4 base,float self,const RO& op,float
    k=f.x*f.y*f.z*f.w;
   }
   float dp=glm::dot(n,dir);
-  vec3 val=glm::max(vec3(l.ru)*(dp+dp*dp*dp)+vec3(l.du),vec3(0))*k;
-  sh+=val.x;mid+=val.y;hi+=vec3(l.color)*val.z;
+  float basis=dp+dp*dp*dp;
+  sh+=bigger(l.ru.x*basis+l.du.x,0.f)*k;
+  mid+=bigger(l.ru.y*basis+l.du.y,0.f)*k;
+  hi+=vec3(l.color)*(bigger(l.ru.z*basis+l.du.z,0.f)*k);
  };
  for(int i=0;i<nNear;i++)add(nearLights[i]);
- float left=sat(1-std::max({hi.x,hi.y,hi.z}));
- float m=std::clamp(mid,0.f,left);
- float a=std::clamp(sh,0.f,left-m);
+ float left=clamp01(1-bigger(bigger(hi.x,hi.y),hi.z));
+ float m=smaller(bigger(mid,0.f),left);
+ float a=smaller(bigger(sh,0.f),left-m);
  float lum=(base.r+base.g+base.b)*(op.darken/3.f);
- dst.color=pack({lum*a,lum*m,0,base.a*op.uAlpha});
- dst.spec=pack({glm::min(hi,vec3(1))*lum,mist});
+ writeRgba(dst.color,lum*a,lum*m,0,base.a*op.uAlpha);
+ const vec3 rgb=vec3(smaller(hi.x,1),smaller(hi.y,1),smaller(hi.z,1))*lum;
+ writeRgba(dst.spec,rgb.x,rgb.y,rgb.z,mist);
+}
+static __attribute__((noinline)) void lightMesh(Point* __restrict__ dest,const vec3* __restrict__ norm,
+ const VERTICE* __restrict__ verts,unsigned count,float self,const RO& op,bool useFog){
+ for(unsigned j=0;j<count;j++){
+  auto& p=dest[j];float f=useFog?fog(p.pos,op):0;
+  illuminate(p,norm[j],verts[j].color,self,op,f);
+ }
 }
 static std::vector<Point> pts,projPts;
 // cane_batch writes directly to the GX FIFO. It consumes this span before
@@ -226,12 +273,15 @@ static void part(RPL& r,const SUBGLOB& s,const GLOBSET* set){
  if(state==BatchState::Miss){
  vec3 low(1e36f),high(-1e36f);
  if(lit&&normals.size()<s.vertices.size())normals.resize(s.vertices.size());
- pts.resize(s.vertices.size());
- for(unsigned j=0;j<pts.size();j++){
+ if(pts.size()<s.vertices.size())pts.resize(s.vertices.size());
+ if(lit&&!s.cibnd&&!g.poseCount&&!o.warpType){
+  auto xf=localLight?rigid<true>:rigid<false>;
+  xf(pts.data(),normals.data(),s.vertices.data(),s.vertices.size(),o.model,scroll,low,high);
+ }else for(unsigned j=0;j<s.vertices.size();j++){
   const auto& v=s.vertices[j];auto& p=pts[j];unsigned vid=s.baseVertex+j;
   vec3 n=v.normal;
   vec3 x=pose(v.pos,&n,set,g,vid);
-  if(s.cibnd)x=skin(x,&n,v.boneIndices,v.boneWeights,set);
+  if(s.cibnd)x=skin(x,lit?&n:nullptr,v.boneIndices,v.boneWeights,set);
   p.pos=vec3(o.model*vec4(x,1));p.uv=v.uv+scroll;
   if(o.warpType&&g.pwarpGlob)for(int k=0;k<std::min(o.warpCmat,4);k++){
    unsigned m=k*o.warpCvtx+vid;if(m>=g.pwarpGlob->state.size())continue;
@@ -246,16 +296,19 @@ static void part(RPL& r,const SUBGLOB& s,const GLOBSET* set){
   else{
    float f=atmosphere?fog(p.pos,o):0;
    vec4 color=v.color;
-   p.color=volume?volumeColor:pack({vec3(color)*o.darken,color.a*o.uAlpha});p.spec=byteval(f);
+   if(volume)p.color=volumeColor;
+   else writeRgba(p.color,color.x*o.darken,color.y*o.darken,color.z*o.darken,color.a*o.uAlpha);
+   p.spec=byteval(f);
   }
  }
  if(lit){
-  if(saved&&outsideView(low,high))return;
-  if(gather(o,low,high))saved=nullptr;
-  for(unsigned j=0;j<pts.size();j++){
-   auto& p=pts[j];float f=atmosphere?fog(p.pos,o):0;
-   illuminate(p,normals[j],s.vertices[j].color,s.unSelfIllum,o,f);
+  if(saved&&outsideView(low,high)){
+   if(!saved->src){saved->first=nullptr;saved->src=s.vertices.data();saved->model=o.model;
+    saved->count=s.vertices.size();saved->low=low;saved->high=high;saved->hidden=true;}
+   return;
   }
+  if(gather(o,low,high))saved=nullptr;
+  lightMesh(pts.data(),normals.data(),s.vertices.data(),s.vertices.size(),s.unSelfIllum,o,atmosphere!=0);
  }
  remember(saved,s,o,scroll,low,high);
  drawPoints=pts.data();

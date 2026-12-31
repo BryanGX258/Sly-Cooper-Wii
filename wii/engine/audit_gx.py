@@ -12,7 +12,7 @@ elf=str(out/'game.elf')
 symbols=subprocess.check_output([nm,elf]).decode(errors='replace')
 undefined=subprocess.check_output([nm,'-u',elf]).decode().strip()
 assert not undefined and new['linked'] and new['bytes']==len(dol)
-assert not any(x in symbols for x in ('qaButtons', 'watchdog_qa', 'SlyWatchSample', 'qa_scan','qa_val', 'qaRun', 'vanqa.txt'))
+assert not any(x in symbols for x in ('qaButtons', 'watchdog_qa', 'SlyWatchSample', 'qa_scan','qa_val', 'qaRun', 'cost05', 'qaCampaign', 'qaJump', 'vanqa.txt'))
 assert 'glad_gl' not in symbols and len(set(old['symbols']))==102
 assert not (out/'game.unresolved').read_text().strip()
 assert not re.search(rb'transition begin\x00|watchdog_qa|SlyWatchSample|world ready\x00|Input %u GC %d',dol)
@@ -34,7 +34,7 @@ for ref in sorted(old['symbols']):
  group=next((g for g,pattern,_ in groups if re.match(pattern,name)),None)
  assert group,ref
  rows[group].append((ref,', '.join(k for k,v in old['sources'].items() if ref in v)))
-report=['# Sly Raccoon · Auditoría gráfica de Wii 0.4','',
+report=['# Sly Raccoon · Auditoría gráfica de Wii 0.5, prueba 1','',
  'La primera compilación dejó 102 símbolos de GLAD sin resolver. La compilación actual enlaza '+str(new['objects'])+' objetos. El examen de game.elf con powerpc-eabi-nm encontró cero referencias a glad_gl y cero símbolos externos pendientes.',
  '', 'La tabla identifica las dependencias eliminadas y los archivos que las requerían. Es una comprobación de enlace. La correspondencia visual con PS2 sigue pendiente, igual que las pruebas de cada nivel en una Wii física.',
  '', 'El SHA-256 de boot.dol es `'+hashlib.sha256(dol).hexdigest()+'`.','']

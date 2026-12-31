@@ -145,6 +145,14 @@ void qaRun(){
   Path('Sly1-Release/qa_movie.cpp').write_text(fmv.replace('PlayCutscene(*info, skippable[i]);','(void)info; // route test skips queued movies'),encoding='utf8')
   if make.use(['-include','pch.h','-c','Sly1-Release/qa_movie.cpp','-o','objects/qa_movie.o'],'qa_movie').returncode:
    raise RuntimeError(Path('logs/qa_movie.log').read_text()[-950:])
+ if '--cost' in sys.argv:
+  import cost
+  cost.instrument(make)
+  main='extern "C" unsigned cost05[17];\n'+main.replace('    q5=qaTick();','''    q5=qaTick();
+    for(int i=0;i<17;++i){unsigned v=i<9?cost05[i]/6075:(i==9?cost05[i]:cost05[i]/10);
+     qa_val[20+i*2]=v>>8;qa_val[21+i*2]=v;}
+    qa_val[18]=qa_val[19]=119;''')
+ if '--reason' in sys.argv:main=main.replace('cost05[i]/6075','cost05[i]')
  Path('Sly1-Release/qa_main.cpp').write_text(main,encoding='utf8')
  Path('qa_host.c').write_text(src,encoding='utf8')
  for n,args in [('qa_main',['-include','pch.h','Sly1-Release/qa_main.cpp']),('qa_host',make.native.inc+['qa_host.c'])]:
@@ -153,5 +161,10 @@ void qaRun(){
    raise SystemExit(1)
  rep={'main':'qa_main','wii_host':'qa_host'}
  if campaign:rep['fmv']='qa_movie'
+ if '--sticks' in sys.argv:
+  import pad05
+  pad05.build(make)
+  rep['Input']='qa_pad'
+ if '--cost' in sys.argv:rep['render']='qa_cost'
  link.link(['objects/'+rep.get(n,n)+'.o' for n in sorted(make.all_names(),key=lambda k:k+'.o')],'campaignscan' if campaign else 'levelscan')
 if __name__=='__main__':build('--campaign' in sys.argv)

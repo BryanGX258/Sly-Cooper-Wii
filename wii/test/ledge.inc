@@ -35,7 +35,8 @@ void qaJumpInput(){
  float heading=atan2f(g_pcm->mat[0].y,g_pcm->mat[0].x)-int(qa_scan[12])*.0001f;
  if(qa_scan[18]&&tick>=int(qa_scan[18]))heading=atan2f(g_pcm->mat[0].y,g_pcm->mat[0].x)-int(qa_scan[19])*.0001f;
  g_joy.x=sinf(heading);g_joy.y=cosf(heading);g_joy.uDeflect=1.f;
- if(tick>=12+int(qa_scan[13])&&takeoff<0)takeoff=g_clock.t;
+ const bool reached=qa_scan[20]?g_pjt->xf.posWorld.y>=int(qa_scan[20]):tick>=12+int(qa_scan[13]);
+ if(reached&&takeoff<0)takeoff=g_clock.t;
  if(takeoff>=0){
   float elapsed=g_clock.t-takeoff,second=qa_scan[14]*.001f;
   g_joy.current[BTN_CROSS]=elapsed<second-.062f||(elapsed>=second&&elapsed<second+.28f);

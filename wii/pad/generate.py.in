@@ -31,12 +31,15 @@ text='''// Generated from Sly1-safehouse 7d4e9ef by pad/generate.py.
 '''+part(91,194)+'''#endif
 '''+part(210,217)+part(220,257)+part(259,267)+part(278,314)+'''
 }
-'''+(pad/'hardware.inc').read_text(encoding='utf-8')+'''
+'''+(pad/'nunchuk.inc').read_text(encoding='utf-8')+'\n'+(pad/'hardware.inc').read_text(encoding='utf-8')+'''
 #ifndef CANE_PAD_TEST
 '''+part(644,668)+'''#endif
 '''+part(943,953)+'''
     (void)window;
-    float xRaw=0, yRaw=0, x2Raw=0, y2Raw=0@@local_1@@f;
+    float xRaw=0, yRaw=0, x2Raw=0, y2Raw=0@@local_1@@
+    bool activeNunchuk=false;
+    int activeJoystickId=JOYID_Nil;
+    float bestActivity=-1.f;
     if(wiiStarted){
         ps2wii::input::poll();
         for(int id=0; id<8; id++){
@@ -53,6 +56,7 @@ text='''// Generated from Sly1-safehouse 7d4e9ef by pad/generate.py.
             float activity=GamepadActivity(candidate);
             bool tied=id@@local_0@@tied){
                 state=candidate;
+                activeNunchuk=kind==Kind::Nunchuk;
                 activeJoystickId=id;
                 bestActivity=activity;
                 haveGamepadState=true;
@@ -61,7 +65,15 @@ text='''// Generated from Sly1-safehouse 7d4e9ef by pad/generate.py.
     }
 '''+part(1001,1039)+'''
     if(previousJoystickId!=JOYID_Nil&&previousJoystickId!=joystickId)Motor(previousJoystickId,false);
-'''+part(1046,1053)+part(1067,1075)+part(1078,1109)+'''
+'''+part(1046,1053)+'''
+    if(activeNunchuk){
+        // Dual-stick minigames can swap which side carries the Nunchuk.
+        NunchukDeflection(xRaw,yRaw,g_controllerDeadzone,x,y,uDeflect);
+        NunchukDeflection(x2Raw,y2Raw,g_controllerDeadzone,x2,y2,uDeflect2);
+    }else{
+'''+part(1067,1068)+'''
+    }
+'''+part(1069,1075)+part(1078,1109)+'''
 #ifndef CANE_PAD_TEST
 '''+part(1110,1152)+'''#endif
 '''+part(1153,len(lines))

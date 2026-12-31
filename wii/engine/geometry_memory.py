@@ -26,6 +26,7 @@ public:
         else owner = std::make_shared<const Data>(std::move(v));
         return *this;
     }
+    const auto& storage() const noexcept { return owner; }
     // The legacy CPU skinning probe makes its own writable pose copy.
     operator const Data&() const noexcept { return view(); }
     const T& operator[](std::size_t i) const noexcept { return (*owner)[i]; }

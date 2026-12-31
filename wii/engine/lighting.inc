@@ -11,6 +11,8 @@ struct StaticBatch {
  vec3 low,high;
  unsigned fogId;
  float uFog;
+ int fogByte; // -1 for spatially varying fog
+ bool hidden;
 };
 static StaticBatch batches[2048];
 static Point baked[32768];
@@ -85,10 +87,55 @@ static bool outsideView(vec3 low,vec3 high){
  return fabsf(p.x)>w+pad.x||fabsf(p.y)>w+pad.y;
 }
 enum class BatchState{Miss,Outside,Ready};
+// A moving eye changes only the fog byte of a cached vertex. Test the
+// extrema of the entire AABB before walking the interleaved stream.
+template<bool Reciprocal> static __attribute__((noinline)) void setMist(
+ Point* p,unsigned count,vec3 eye,float strength){
+ const float offset=fogOffset,scale=fogScale,near2=fogNear2;
+ const float alpha=g_pcm->rgbaFog.a,amount=fogMax;
+ for(unsigned i=0;i<count;i++,p++){
+  vec3 d=eye-p->pos;
+  float z=glm::dot(d,d);
+  auto* dest=reinterpret_cast<unsigned char*>(&p->spec)+3;
+  if(z<=near2){*dest=0;continue;}
+  float inv=z>1.e-8f?invlength(z):1.e4f;
+  float f=(Reciprocal?offset-inv:z*inv-offset)*scale;
+  float a=clamp01(f)*amount*strength*alpha;
+  storeByte(dest,a*255.f+.5f);
+ }
+}
+static void refreshFog(StaticBatch& b,const RO& o,unsigned id){
+ const vec3 eye=g_pcm->pos;
+ int uniform=id?-1:0;
+ float strength=o.uFog>=.001f?o.uFog:1.f;
+ if(id){
+  auto d=glm::max(glm::abs(eye-b.low),glm::abs(eye-b.high));
+  if(glm::dot(d,d)<fogNear2*.99999f)uniform=0;
+  else{
+   auto nearPoint=glm::clamp(eye,b.low,b.high);
+   // Test the same formula as fog(), including the clamped divisor
+   // used with very narrow or inverted near/far settings.
+   auto v=nearPoint-eye;float z=glm::dot(v,v);
+   if(z>fogNear2*1.00001f && z>1.e-8f){
+    float inv=invlength(z);
+    float t=(g_fogType==1?fogOffset-inv*1.00001f:z*inv*.99999f-fogOffset)*fogScale;
+    if(t>1.00001f)uniform=byteval(fogMax*strength*g_pcm->rgbaFog.a);
+   }
+  }
+ }
+ if(uniform<0){
+  if(g_fogType==1)setMist<true>(b.first,b.count,eye,strength);
+  else setMist<false>(b.first,b.count,eye,strength);
+ }else if(b.fogByte!=uniform){
+  for(unsigned j=0;j<b.count;j++)reinterpret_cast<unsigned char*>(&b.first[j].spec)[3]=uniform;
+ }
+ b.fogByte=uniform;
+}
 static BatchState hit(StaticBatch* b,const SUBGLOB& s,const RO& o,vec2 scroll){
  if(!b||!b->src||b->count!=s.vertices.size()||
    memcmp(&b->model,&o.model,sizeof(mat4)))return BatchState::Miss;
  if(outsideView(b->low,b->high))return BatchState::Outside;
+ if(b->hidden)return BatchState::Miss;
  if(b->darken!=o.darken||b->self!=s.unSelfIllum)return BatchState::Miss;
  if(activeLights.numDynamicLights&&(o.fDynamicLight||o.trlk==TRLK_Dynamic)&&
     gather(o,b->low,b->high,true))return BatchState::Miss;
@@ -106,9 +153,7 @@ static BatchState hit(StaticBatch* b,const SUBGLOB& s,const RO& o,vec2 scroll){
  }
  unsigned id=atmosphere?fogRevision:0;
  if(b->fogId!=id||b->uFog!=o.uFog){
-  for(unsigned j=0;j<b->count;j++){
-   Point& p=points[j];p.spec=(p.spec&0xffffff00u)|(id?byteval(fog(p.pos,o)):0u);
-  }
+  refreshFog(*b,o,id);
   b->fogId=id;b->uFog=o.uFog;
  }
  drawPoints=points;
@@ -116,12 +161,12 @@ static BatchState hit(StaticBatch* b,const SUBGLOB& s,const RO& o,vec2 scroll){
 }
 static void remember(StaticBatch* b,const SUBGLOB& s,const RO& o,vec2 scroll,vec3 low,vec3 high){
  if(!b)return;
- if(!b->src||b->count!=pts.size()){
-  Point* page=makeRoom(pts.size());if(!page)return;
-  b->first=page;b->count=unsigned(pts.size());
+ if(!b->src||!b->first||b->count!=s.vertices.size()){
+  Point* page=makeRoom(s.vertices.size());if(!page)return;
+  b->first=page;b->count=unsigned(s.vertices.size());
  }
- b->src=s.vertices.data();b->alpha=o.uAlpha;b->darken=o.darken;b->self=s.unSelfIllum;
+ b->src=s.vertices.data();b->hidden=false;b->fogByte=-1;b->alpha=o.uAlpha;b->darken=o.darken;b->self=s.unSelfIllum;
  b->du=scroll.x;b->dv=scroll.y;b->model=o.model;
  b->low=low;b->high=high;b->fogId=atmosphere?fogRevision:0;b->uFog=o.uFog;
- memcpy(b->first,pts.data(),pts.size()*sizeof(Point));
+ memcpy(b->first,pts.data(),s.vertices.size()*sizeof(Point));
 }

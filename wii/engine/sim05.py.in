@@ -1,0 +1,149 @@
+"""Reduce world traversal and render queue overhead after the Wii source patches."""
+import re
+
+
+def once(source, needle, replacement):
+    assert source.count(needle) == 1, needle
+    return source.replace(needle, replacement)
+
+
+def actor(s):
+    # UpdateAlo may create/remove children. Inspect the list only after that
+    # call. With no children there is no need to walk up to the world root.
+    s = once(s, 'int isInSw = FIsLoInWorld(palo);',
+             'if (!palo->dlChild.pvFirst) return;\n\tint isInSw = FIsLoInWorld(palo);')
+    s = once(s, 'UpdateGlobset(&palo->globset, palo, dt);',
+             'if (!palo->globset.apsaa.empty() || palo->globset.pwrbgFirst)\n'
+             '\t\tUpdateGlobset(&palo->globset, palo, dt);')
+    s = once(s, 'HandleLoSpliceEvent(palo, 1, 1, &pvArgs);',
+             'if (palo->pframe) HandleLoSpliceEvent(palo, 1, 1, &pvArgs);')
+    s = once(s, '@@local_6@@',
+             '@@local_5@@\n'
+             '\tif (palo->globset.cglob <= 0) return;')
+    a = s.index('void RenderAloAll(ALO* palo, CM* pcm, RO* pro)')
+    b = s.index('void RenderAloSelf(', a)
+    body = s[a:b]
+    # Most nodes never need a render override. DupAloRo already does
+    # nothing when both arguments are the same object.
+    body, n = re.subn(r'DupAloRo\(palo, pro(?:Orig)?, &ro\);', 'ensureOverride();', body)
+    assert n == 5
+    body = once(body, '@@local_4@@', '''RO ro;
+    RO* proOrig = pro;
+    auto ensureOverride = [&] {
+        if (proOrig != &ro) {
+            ro = {};
+            DupAloRo(palo, proOrig, &ro);
+        }
+    };''')
+    body = once(body, 'roChild = {};', 'RO roChild{};')
+    body = once(body, 'DLI dliChild{};',
+                'if (!palo->dlChild.pvFirst && !(palo->sFastShadowRadius > 0.0f)) return;\n'
+                '\tDLI dliChild{};')
+    return s[:a] + body + s[b:]
+
+
+# An RPL stores eight matrices even when no warp is active. Keep all
+# offsets and type layouts unchanged. A later warped submission always
+# copies both arrays in full before the renderer can read them.
+packet = '''
+static inline void WiiCopyPacket(RPL& dst, const RPL& src) {
+    if (src.ro.warpType != WARP_NONE || !std::is_trivially_copyable_v<RPL>) {
+        dst = src;
+        return;
+    }
+    constexpr size_t begin = offsetof(RPL, ro) + offsetof(RO, amatDpos);
+    constexpr size_t end = offsetof(RPL, ro) + offsetof(RO, fDynamic);
+    static_assert(end - begin == 8 * sizeof(glm::mat4));
+    auto* d = reinterpret_cast<unsigned char*>(&dst);
+    auto* s = reinterpret_cast<const unsigned char*>(&src);
+    std::memcpy(d, s, begin);
+    std::memcpy(d + end, s + end, sizeof(RPL) - end);
+}
+
+'''
+
+
+def queue(s):
+    key = 'void SubmitRpl(RPL* prpl)'
+    s = once(s, key, packet + key)
+    s, count = re.subn(r'(g_\w+Prpl\[g_\w+Count\]) = \*prpl;', r'WiiCopyPacket(\1, *prpl);', s)
+    assert count == 20, count
+    s = once(s, 'rplTemp = arpl[i];', 'WiiCopyPacket(rplTemp, arpl[i]);')
+    s = once(s, 'arpl[j] = rplTemp;', 'WiiCopyPacket(arpl[j], rplTemp);')
+    s = once(s, 'arpl[j] = arpl[k];', 'WiiCopyPacket(arpl[j], arpl[k]);')
+    s = once(s, 'static std::vector<RPLSORTKEY> s_akey;', '''int first = 1;
+    while (first < crpl && arpl[first].z <= arpl[first-1].z) ++first;
+    if (first == crpl) return;
+    static std::vector<RPLSORTKEY> s_akey;''')
+    return '#include <type_traits>\n' + s
+
+
+def lights(s):
+    # Lighting only depends on matrix contents here. Never retain any
+    # pointer to a LIGHT across calls or across changes of scene.
+    s = once(s, 'for (const LIGHT*plight : allSwDynamicLights)',
+             'unsigned slot = 0;\n\tfor (const LIGHT*plight : allSwDynamicLights)')
+    a = s.index('bool inside = true;', s.index('bool FindSwDynamicLights('))
+    b = s.index('if (inside)', a)
+    s = s[:a] + '''struct Planes {
+                    glm::mat4 m;
+                    glm::vec4 plane[6];
+                    unsigned count;
+                    bool valid;
+                };
+                static Planes entries[16]{};
+                auto& cache = entries[slot++ & 15];
+                if (!cache.valid || std::memcmp(&cache.m, &plight->frustum, sizeof(cache.m))) {
+                    cache.m = plight->frustum;
+                    const auto& m = cache.m;
+                    const glm::vec4 w(m[0][3], m[1][3], m[2][3], m[3][3]);
+                    cache.count = 0@@local_3@@ glm::vec4 row(m[0][i], m[1][i], m[2][i], m[3][i]);
+                        for (int side = 0; side < 2; ++side) {
+                            glm::vec4 q = side ? w-row : w+row;
+                            glm::vec3 n(q@@local_2@@
+                            n /= len;
+                            cache.plane[cache.count++] = glm::vec4(n, q.w / len);
+                        }
+                    }
+                    cache.valid = true;
+                }
+                bool inside = true;
+                for (unsigned i = 0; i < cache.count; ++i) {
+                    const auto& plane = cache.plane[i];
+                    float dist = glm::dot(glm::vec3(plane), center) + plane.w@@local_1@@
+                ''' + s[b:]
+    # Slot owners start in dlLight order. Check the prediction against
+    # the live pointer and recover with the original search after changes.
+    a = s.index('for (LIGHT* plight = psw->dlLight.plightFirst;', s.index('void PrepareSwLights('))
+    b = s.index('const auto slotIt = ', a)
+    c = s.index('if (idx >= MAX_LIGHTS', b)
+    s = s[:a] + 'size_t next = 0;\n\t' + s[a:b] + '''if (next >= s_lightSlotOwners.size() || s_lightSlotOwners[next] != plight) {
+            auto it @@local_0@@it == s_lightSlotOwners.end()) continue;
+            next = static_cast<size_t>(it - s_lightSlotOwners.begin());
+        }
+        const int idx = static_cast<int>(next++);
+        ''' + s[c:]
+    return '#include <cstring>\n' + s
+
+
+def apply(name, buf):
+    if name not in ('alo.cpp', 'render.cpp', 'light.cpp', 'ms.cpp'):
+        return buf
+    s = buf.decode('utf-8-sig').replace('\r\n', '\n')
+    if name == 'alo.cpp':
+        s = actor(s)
+    elif name == 'render.cpp':
+        s = queue(s)
+    elif name == 'light.cpp':
+        s = lights(s)
+    else:
+        # Preserve full initialization even for a matrix source whose
+        # warpType changes between the looker callback and submission.
+        s = once(s, 'rpl = {};', '''if (glob.pwarpGlob) rpl = {};
+        else {
+            static const RPL blank{};
+            WiiCopyPacket(rpl, blank);
+        }''')
+        s = once(s, 'void RenderMsGlobset(', packet + 'void RenderMsGlobset(')
+        s = '#include <cstring>\n#include <type_traits>\n' + s
+    return s.encode()
