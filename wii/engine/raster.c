@@ -1,6 +1,8 @@
 // Fixed function equivalents for ProjectCane world pass. Vertex data belongs to the CPU.
 #include <gccore.h>
+#include <limits.h>
 #include <math.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 extern int gx_bind(unsigned,unsigned);
@@ -26,10 +28,11 @@ void cane_blend(int mode){
  GX_SetBlendMode(mode?GX_BM_BLEND:GX_BM_NONE,mode==4?GX_BL_DSTCLR:mode==5?GX_BL_ZERO:GX_BL_SRCALPHA,
    mode==4?GX_BL_ONE:mode==2?GX_BL_ONE:mode==5?GX_BL_INVSRCALPHA:GX_BL_INVSRCALPHA,GX_LO_CLEAR);
 }
-static int lastMix,lastFog,lastMode;
+static int lastMix,lastFog,lastMode,lastDepth,lastCutoff;
 static unsigned lastTex[3];
 void cane_view(const float *proj,const float *view){
- lastMix=lastFog=lastMode=-1;
+ lastMix=lastFog=lastMode=lastDepth=-1;
+ lastCutoff=INT_MIN;
  memset(lastTex,0,sizeof(lastTex));
  cane_mesh_begin(proj);
  Mtx v;
@@ -79,24 +82,71 @@ void cane_pass(unsigned mid,unsigned low,unsigned high,int mode,int zwrite,int z
  }
  GX_SetNumTevStages(count);
  }
- GX_SetZMode(ztest,behind?GX_EQUAL:GX_LEQUAL,zwrite);
- GX_SetZCompLoc(cutoff==0);
- GX_SetAlphaCompare(cutoff<0?GX_LESS:GX_GEQUAL,abs(cutoff),GX_AOP_AND,GX_ALWAYS,0);
+ // Only consecutive batches in this view share depth and alpha registers.
+ const int depth=!!ztest | (!!behind<<1) | (!!zwrite<<2);
+ if(lastDepth!=depth){
+  GX_SetZMode(ztest,behind?GX_EQUAL:GX_LEQUAL,zwrite);
+  lastDepth=depth;
+ }
+ if(lastCutoff!=cutoff){
+  if(lastCutoff==INT_MIN || (lastCutoff==0)!=(cutoff==0))GX_SetZCompLoc(cutoff==0);
+  GX_SetAlphaCompare(cutoff<0?GX_LESS:GX_GEQUAL,abs(cutoff),GX_AOP_AND,GX_ALWAYS,0);
+  lastCutoff=cutoff;
+ }
  if(lastMode!=mode){GX_SetCullMode(GX_CULL_NONE);cane_blend(mode);lastMode=mode;}
+}
+static inline __attribute__((always_inline)) void emitPoint(const RasterPoint* a){
+#if defined(HW_RVL) && !defined(CANE_SCALAR_FIFO)
+ // Same GQR0 F32 transfer as libogc GX_LoadPosMtxImm. Load XY and ST in
+ // pairs, keeping both RGBA8 words in integer registers for all bit patterns.
+ // GX_DIRECT consumes XYZ, CLR0, CLR1, ST in that order, 28 bytes total.
+ _Static_assert(sizeof(RasterPoint)==28 && offsetof(RasterPoint,z)==8 &&
+                offsetof(RasterPoint,u)==12 && offsetof(RasterPoint,surface)==20 &&
+                offsetof(RasterPoint,spec)==24, "unexpected GX point layout");
+ float xy,st;
+ u32 z,clr0,clr1;
+ __asm__ volatile(
+  "psq_l %[xy],0(%[src]),0,0\n\t"
+  "lwz %[z],8(%[src])\n\t"
+  "psq_l %[st],12(%[src]),0,0\n\t"
+  "lwz %[c0],20(%[src])\n\t"
+  "lwz %[c1],24(%[src])\n\t"
+  "psq_st %[xy],0(%[fifo]),0,0\n\t"
+  "stw %[z],0(%[fifo])\n\t"
+  "stw %[c0],0(%[fifo])\n\t"
+  "stw %[c1],0(%[fifo])\n\t"
+  "psq_st %[st],0(%[fifo]),0,0"
+  : [xy]"=&f"(xy),[st]"=&f"(st),[z]"=&r"(z),[c0]"=&r"(clr0),[c1]"=&r"(clr1)
+  : [src]"b"(a),[fifo]"b"(wgPipe) : "memory");
+#else
+ GX_Position3f32(a->x,a->y,a->z);
+ GX_Color1u32(a->surface);GX_Color1u32(a->spec);
+ GX_TexCoord2f32(a->u,a->v);
+#endif
 }
 void cane_batch(const RasterPoint* p,const unsigned short* ix,unsigned n,int kind){
  int prim=kind==1?GX_LINES:kind==2?GX_TRIANGLESTRIP:GX_TRIANGLES;
  while(n){
   unsigned count=n>65535?(kind?65534:65535):n;
   GX_Begin(prim,2,count);
-  for(unsigned j=0;j<count;j++){
-   const RasterPoint* a=p+(ix?*ix++:j);
-   GX_Position3f32(a->x,a->y,a->z);
-   GX_Color1u32(a->surface);GX_Color1u32(a->spec);
-   GX_TexCoord2f32(a->u,a->v);
+  if(ix){
+   // Read the next two indices together before the first FIFO store.
+   unsigned j=0;
+   for(;j+1<count;j+=2){
+    const RasterPoint *a=p+ix[j],*b=p+ix[j+1];
+    emitPoint(a);
+    emitPoint(b);
+   }
+   if(j<count)emitPoint(p+ix[j]);
+  }else{
+   for(unsigned j=0;j<count;j++)emitPoint(p+j);
   }
   GX_End();
-  n-=count;if(!ix)p+=count;
+  // Restart a split strip with the last two vertices of the previous
+  // (even-length) chunk, preserving both seam triangles and winding.
+  unsigned step=kind==2 && n>count?count-2:count;
+  n-=step;
+  if(ix)ix+=step;else p+=step;
  }
 }
 void cane_restore(void){

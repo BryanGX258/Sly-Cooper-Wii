@@ -10,6 +10,7 @@ param(
     [switch]$Fast,
     [switch]$AllowSave,
     [switch]$SaveFixture,
+    [int]$IdleSeconds=0,
     [int]$MaxFrames=0
 )
 $ErrorActionPreference='Stop'
@@ -96,8 +97,15 @@ $argList=@('-b','-e',('"'+$src+'"'),'-u',('"'+$profile+'"'),'-v','D3D')
 $proc=Start-Process -FilePath $exe -ArgumentList $argList -WindowStyle Hidden -PassThru
 try {
     $deadline=(Get-Date).AddSeconds($Seconds)
+    $countLast=-1
+    $lastChange=Get-Date
     do {
         Start-Sleep -Milliseconds 250
+        if($IdleSeconds -gt 0 -and (Test-Path -LiteralPath (Join-Path $profile "Dump/Frames"))){
+            $countNow=[IO.Directory]::GetFiles((Join-Path $profile "Dump/Frames"),"framedump_*.png").Length
+            if($countNow -ne $countLast){ $countLast=$countNow; $lastChange=Get-Date }
+            if($countNow -gt 0 -and ((Get-Date)-$lastChange).TotalSeconds -gt $IdleSeconds){break}
+        }
         $proc.Refresh()
         if($MaxFrames -gt 0 -and (Test-Path -LiteralPath (Join-Path $profile "Dump/Frames/framedump_$MaxFrames.png"))){break}
     } while((Get-Date) -lt $deadline -and !$proc.HasExited)

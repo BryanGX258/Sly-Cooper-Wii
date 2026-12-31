@@ -1,0 +1,12 @@
+// Include at file scope in the QA translation unit only.
+#include "coin.h"
+#include "turret.h"
+#include "murray.h"
+#include "clkwork.h"
+#include "find.h"
+#include "xform.h"
+#include "pzo.h"
+#include "game.h"
+#include "wipe.h"
+#include "ui.h"
+#include "save.h"

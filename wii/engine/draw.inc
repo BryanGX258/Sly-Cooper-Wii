@@ -13,7 +13,8 @@ static vec3 normal(vec3 v){
 static int dyn;
 // Consecutive geometry uses one camera until a callback changes projection or vertex format.
 static bool viewOpen;
-static void openView(){if(!viewOpen){camera();viewOpen=true;}}
+static void setupFog();
+static void openView(){if(!viewOpen){camera();setupFog();viewOpen=true;}}
 static void closeView(){if(viewOpen){cane_restore();viewOpen=false;}}
 static vec3 skin(vec3 x,vec3* n,const glm::uvec4& ids,vec4 w,const GLOBSET* set){
  if(!set||set->boneMatrices.empty()||g_fDisableSkin)return x;
@@ -41,19 +42,30 @@ static vec3 pose(vec3 p,vec3* n,const GLOBSET* set,const GLOB& g,unsigned id){
  }
  return p;
 }
-static float fogNear, fogOffset, fogScale, fogMax;
+static float fogNear2, fogOffset, fogScale, fogMax;
+static unsigned fogRevision;
 static void setupFog(){
+ static vec3 eye;
+ static float alpha;
+ static int kind;
  float a=fabsf(g_pcm->sNearFog),b=fabsf(g_pcm->sFarFog);
- fogNear=a;fogOffset=a;fogScale=1.f/std::max(b-a,1.e-6f);
+ float offset=a,scale=1.f/std::max(b-a,1.e-6f);
  if(g_fogType==1){
-  fogOffset=1.f/std::max(a,1.e-6f);
-  fogScale=1.f/std::max(fogOffset-1.f/std::max(b,1.e-6f),1.e-6f);
+  offset=1.f/std::max(a,1.e-6f);
+  scale=1.f/std::max(offset-1.f/std::max(b,1.e-6f),1.e-6f);
  }
- fogMax=g_pcm->uFogMax;
+ // Distance fog is independent of camera rotation. A view or parameter
+ // change invalidates only fog, leaving the underlying lighting intact.
+ if(!fogRevision || kind!=g_fogType || eye!=g_pcm->pos || alpha!=g_pcm->rgbaFog.a ||
+    fogNear2!=a*a || fogOffset!=offset || fogScale!=scale || fogMax!=g_pcm->uFogMax){
+  eye=g_pcm->pos;alpha=g_pcm->rgbaFog.a;kind=g_fogType;
+  fogNear2=a*a;fogOffset=offset;fogScale=scale;fogMax=g_pcm->uFogMax;
+  if(!++fogRevision)++fogRevision;
+ }
 }
 static float fog(vec3 pos,const RO& op){
  vec3 delta=g_pcm->pos-pos;float zz=glm::dot(delta,delta);
- if(zz<=fogNear*fogNear)return 0;
+ if(zz<=fogNear2)return 0;
  float inv=zz>1.e-8f?invlength(zz):1.e4f;
  float t=(g_fogType==1?fogOffset-inv:zz*inv-fogOffset)*fogScale;
  return sat(sat(t)*fogMax*(op.uFog>=.001f?op.uFog:1.f)*g_pcm->rgbaFog.a);
@@ -61,7 +73,9 @@ static float fog(vec3 pos,const RO& op){
 struct LocalLight{const LIGHTBLK* l;vec3 dir;float range2,weight;bool local;};
 static LocalLight nearLights[2*MAX_LIGHTS+1];
 static int nNear;
-static void gather(const RO& op,const vec3& low,const vec3& high){
+// Return whether an active dynamic light actually reaches these bounds.
+// A moving light elsewhere in the same zone must not disable every cache hit.
+static bool gather(const RO& op,const vec3& low,const vec3& high,bool dynamicOnly=false){
  nNear=0;
  auto consider=[&](const LIGHTBLK& l){
   if(op.fDynamic==1&&!g_ptvDrawContext && op.trlk==TRLK_Dynamic){
@@ -99,14 +113,17 @@ static void gather(const RO& op,const vec3& low,const vec3& high){
   }
   nearLights[nNear++]={&l,normal(vec3(l.dir)),range2,1,false};
  };
- if(g_ptvDrawContext)consider(wiiTvLights[g_ptvDrawContext==&g_tvRight?1:0]);
+ if(g_ptvDrawContext){consider(wiiTvLights[g_ptvDrawContext==&g_tvRight?1:0]);return true;}
  else{
-  for(int i=0;i<activeLights.numStaticLights;i++){
+  if(!dynamicOnly)for(int i=0;i<activeLights.numStaticLights;i++){
    unsigned ix=activeLights.staticLightIndices[i];if(ix<lightBlk.size())consider(lightBlk[ix]);
   }
+  const int before=nNear;
   if(op.fDynamicLight||op.trlk==TRLK_Dynamic)for(int i=0;i<activeLights.numDynamicLights;i++){
    unsigned ix=activeLights.dynamicLightIndices[i];if(ix<lightBlk.size())consider(lightBlk[ix]);
+   if(dynamicOnly&&nNear!=before)return true;
   }
+  return nNear!=before;
  }
 }
 static void illuminate(Point& dst,vec3 n,vec4 base,float self,const RO& op,float mist){
@@ -139,19 +156,21 @@ static void illuminate(Point& dst,vec3 n,vec4 base,float self,const RO& op,float
  dst.spec=pack({glm::min(hi,vec3(1))*lum,mist});
 }
 static std::vector<Point> pts,projPts;
+// cane_batch writes directly to the GX FIFO. It consumes this span before
+// returning, including both passes of translucent geometry and its shadows.
+static const Point* drawPoints;
 static int zWrite,zTest,blend,cutoff;
 static unsigned diffuse,ambient,specular,atmosphere;
 static const INDICE* faces;
 // static lighting cache
 static void draw(unsigned first,unsigned n,int mode,int z,int cutoff){
  cane_pass(diffuse,ambient,specular,mode,z,zTest,cutoff,atmosphere,0);
- cane_batch(pts.data(),faces+first/3,n,0);
+ cane_batch(drawPoints,faces+first/3,n,0);
 }
 static void shadows(const SUBGLOB& s,const RPL& r){
  const auto& o=r.ro;
- if(!(o.grfglob&3)||!zWrite||!zTest)return;
+ if(!activeShadows.numShadows||!(o.grfglob&3)||!zWrite||!zTest)return;
  vec3 center(o.model*vec4(s.posCenter,1));
- projPts.resize(pts.size());
  for(int i=0;i<activeShadows.numShadows;i++){
   unsigned ix=activeShadows.shadowsIndices[i];
   if(ix>=shadowBlk.size())continue;
@@ -160,13 +179,15 @@ static void shadows(const SUBGLOB& s,const RPL& r){
   float range=a.sRadiusEffect+r.pglob->rSubglobRadius*s.sRadius;
   vec3 d=center-vec3(a.posEffect);if(glm::dot(d,d)>range*range)continue;
   if(unsigned(a.textureSlot)>=wiiShadowTextures.size()||!wiiShadowTextures[a.textureSlot])continue;
-  for(size_t j=0;j<pts.size();++j){
-   auto& p=projPts[j];p.pos=pts[j].pos;
+  unsigned opacity=byteval(a.rgba.a);
+  if(!opacity)continue;
+  if(projPts.size()<s.vertices.size())projPts.resize(s.vertices.size());
+  for(size_t j=0;j<s.vertices.size();++j){
+   auto& p=projPts[j];p.pos=drawPoints[j].pos;
    vec4 q=a.matWorldToUv*vec4(p.pos,1);
    float w=std::max(a.wMin,std::min(q.w,a.wMax));
-   float alpha=q.w>=a.wFadeMin?a.rgba.a:0;
    p.uv=fabsf(w)>1.e-5f?(vec2(q)+.5f*(w-q.w))/w:vec2(0);
-   p.color=pack({1,1,1,alpha});p.spec=0;
+   p.color=0xffffff00u|(q.w>=a.wFadeMin?opacity:0u);p.spec=0;
   }
   cane_pass(wiiShadowTextures[a.textureSlot],0,0,a.fDynamic?5:4,0,1,0,0,1);
   cane_batch(projPts.data(),s.indices.data(),s.indexCount,0);
@@ -200,9 +221,11 @@ static void part(RPL& r,const SUBGLOB& s,const GLOBSET* set){
  atmosphere=g_fogType&&g_pcm->rgbaFog.a>0&&!g_ptvDrawContext?pack(g_pcm->rgbaFog)|1u:0;
  static std::vector<vec3> normals;bool lit=ambient&&specular;
  auto* saved=lit?lookup(s,g,o):nullptr;
- if(!hit(saved,s,o,scroll)){
+ auto state=hit(saved,s,o,scroll);
+ if(state==BatchState::Outside)return;
+ if(state==BatchState::Miss){
  vec3 low(1e36f),high(-1e36f);
- if(lit)normals.resize(s.vertices.size());
+ if(lit&&normals.size()<s.vertices.size())normals.resize(s.vertices.size());
  pts.resize(s.vertices.size());
  for(unsigned j=0;j<pts.size();j++){
   const auto& v=s.vertices[j];auto& p=pts[j];unsigned vid=s.baseVertex+j;
@@ -216,7 +239,10 @@ static void part(RPL& r,const SUBGLOB& s,const GLOBSET* set){
    if(o.warpType&WARP_POS)p.pos+=vec3(o.amatDpos[k]*w);
    if(o.warpType&WARP_UV)p.uv+=vec2(o.amatDuv[k]*w);
   }
-  if(lit){normals[j]=localLight?n:normal(glm::mat3(o.model)*n);low=glm::min(low,p.pos);high=glm::max(high,p.pos);}
+  if(lit){
+   if(localLight)normals[j]=n;
+   else{normals[j]=normal(glm::mat3(o.model)*n);low=glm::min(low,p.pos);high=glm::max(high,p.pos);}
+  }
   else{
    float f=atmosphere?fog(p.pos,o):0;
    vec4 color=v.color;
@@ -224,13 +250,15 @@ static void part(RPL& r,const SUBGLOB& s,const GLOBSET* set){
   }
  }
  if(lit){
-  gather(o,low,high);
+  if(saved&&outsideView(low,high))return;
+  if(gather(o,low,high))saved=nullptr;
   for(unsigned j=0;j<pts.size();j++){
    auto& p=pts[j];float f=atmosphere?fog(p.pos,o):0;
    illuminate(p,normals[j],s.vertices[j].color,s.unSelfIllum,o,f);
   }
  }
- remember(saved,s,o,scroll);
+ remember(saved,s,o,scroll,low,high);
+ drawPoints=pts.data();
  }
  faces=s.indices.data();
  int old=blend;
@@ -253,7 +281,13 @@ void DrawMurkFill(int,int first,int n){gxdraw::draw(first,n,1,0,0);}
 void DrawGlob(RPL* p){
  if(!p||!p->pglob||!g_pcm)return;
  gxdraw::openView();
- for(const auto& s:p->pglob->asubglob)gxdraw::part(*p,s,p->palo?&p->palo->globset:nullptr@@local_0@@ a,float x,float y,float right,float bottom,bool additive){
+ for(const auto& s:p->pglob->asubglob)gxdraw::part(*p,s,p->palo?&p->palo->globset:nullptr);
+ // A queued relight completes here, as in the original DrawGlob. Subsequent
+ // submissions still test active dynamic lights and fall back on any miss.
+ if(!g_ptvDrawContext&&p->ro.trlk==TRLK_Relight&&p->pglob->trlk==TRLK_BakePending)
+  p->pglob->trlk=TRLK_Baked;
+}
+void FillScreenRect(int r,int g,int b,int a,float x,float y,float right,float bottom,bool additive){
  if(a<=0||right<=x||bottom<=y)return;
  cane_gui_begin(g_gl.width,g_gl.height);
  if(additive)cane_blend(2);

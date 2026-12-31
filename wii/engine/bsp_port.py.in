@@ -6,6 +6,28 @@ changes concern pointers created after decoding, never bytes on disk.
 
 
 def apply(name, buf):
+    if name=='jump.cpp':
+        from pathlib import Path
+        s=buf.decode('utf-8-sig').replace('\r\n','\n')
+        a=s.index('static int CedgeFindAtPos')
+        b=s.index('int FCheckJtEdgeNormal',a)
+        part=s[a:b]
+        k='@@local_0@@'
+        assert part.count(k)==1
+        part=part.replace(k,'''// The projected vertex may belong to either half of the adjacency list.
+        for(int side=0;side<2;++side)
+        for (EDGE* pedge = side?psurf->pedgeOther:psurf->pedge; pedge;
+             pedge = side?pedge->pedgeOtherNext:pedge->pedgeNext)''')
+        s=s[:a]+part+s[b:]
+        k='void UpdateJtActiveJump(JT* pjt)'
+        assert s.count(k)==1
+        s=s.replace(k,Path(__file__).with_name('ledge.inc').read_text(encoding='utf8')+'\n'+k)
+        a=s.index('SO* psoEgk = psoOther;')
+        b=s.index('continue;',a)
+        s=s[:a]+'if (WiiEdgeDisabled(psoOther))\n                '+s[b:]
+        k='// Retail-only recovery path absent from the supplied prototype.'
+        assert s.count(k)==1
+        return s.replace(k,'if(WiiCatchWallTop(pjt))return;\n    '+k).encode()
     if name not in ('mark.cpp', 'so.cpp'):
         return buf
     src = buf.decode('utf-8-sig').replace('\r\n', '\n')

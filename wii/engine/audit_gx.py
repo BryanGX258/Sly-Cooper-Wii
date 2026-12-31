@@ -34,7 +34,7 @@ for ref in sorted(old['symbols']):
  group=next((g for g,pattern,_ in groups if re.match(pattern,name)),None)
  assert group,ref
  rows[group].append((ref,', '.join(k for k,v in old['sources'].items() if ref in v)))
-report=['# Sly Raccoon · Auditoría gráfica de Wii 0.3','',
+report=['# Sly Raccoon · Auditoría gráfica de Wii 0.4','',
  'La primera compilación dejó 102 símbolos de GLAD sin resolver. La compilación actual enlaza '+str(new['objects'])+' objetos. El examen de game.elf con powerpc-eabi-nm encontró cero referencias a glad_gl y cero símbolos externos pendientes.',
  '', 'La tabla identifica las dependencias eliminadas y los archivos que las requerían. Es una comprobación de enlace. La correspondencia visual con PS2 sigue pendiente, igual que las pruebas de cada nivel en una Wii física.',
  '', 'El SHA-256 de boot.dol es `'+hashlib.sha256(dol).hexdigest()+'`.','']

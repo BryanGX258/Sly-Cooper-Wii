@@ -6,7 +6,7 @@ import sys, re
 here=Path(__file__).resolve().parent
 sys.path.insert(0,str(here.parent/'engine'))
 import make,link
-def build():
+def build(campaign=False):
  main=Path('Sly1-Release/main.cpp').read_text(encoding='utf8')
  assert 'qaButtons' not in main and 'cane_mark(' not in main
  src=(make.here/'wii_host.c').read_text()
@@ -28,7 +28,9 @@ void qaRun(){
     g_wipe.wipes=WIPES_Idle;
     g_wipe.uBlack=0;
     g_transition.m_fPending=0;
-    g_transition.Set(l, OID_Nil, OID_Nil, GRFTRANS_None);
+    bool ledge=qa_scan[51]==0x1242;
+    if(ledge&&id==257){g_pgsCur->aws[1].ckey=1;g_pgsCur->aws[1].fws=3;g_pgsCur->aws[1].als[0].grfls=3;}
+    g_transition.Set(l,ledge?OID(int(qa_scan[15])):OID_Nil,OID_Nil, GRFTRANS_None);
     for(unsigned frame=0;frame<qa_scan[4] && cane_alive();frame++){
       qa_val[0]=0xd3;qa_val[1]=0x36;
       qa_val[2]=id>>8;qa_val[3]=id;
@@ -96,6 +98,19 @@ void qaRun(){
       }
       while(off<53)send(0);
     }
+    if(qa_scan[51]==0x1240 && g_psw) {
+     int off=18; auto send=[&](int n){qa_val[off++]=n>>8;qa_val[off++]=n;};
+     auto count=[](CID c,LO** a){return CploFindSwObjectsByClass(g_psw,517,c,nullptr,64,a);};
+     LO* temp[64];int nk=count(CID_KEY,temp);int koid=nk?temp[0]->oid:-1;
+     int locks=count(CID_LOCKG,temp),n=count(CID_EXIT,temp);
+     send(0x7777);send(nk);send(koid);send(locks);send(n);
+     int idx=qa_val[5]%std::max(1,n);send(idx);
+     if(idx<n){
+      auto e=(EXIT*)temp[idx];send(e->oid);send(e->plevel?e->plevel->levelID:-1);send(e->oidWarp);
+      send(e->plevelAlt?e->plevelAlt->levelID:-1);send(e->oidWarpAlt);send(e->edkAlt);
+      send(e->exits);send(e->fDefault);send(e->fKeyed);send(e->fUseDefaultExit);send(e->cpaseg);send(e->wipek);
+     }
+    }
     if(qa_scan[51]==0x1237)qa_val[0]=0;
     cane_flip(rgbaSky.r''')
  src=src.replace('status_line[200]','status_line[512]').replace('((count++%120)<6)','1').replace('[19;0H','[5;0H')
@@ -112,6 +127,24 @@ void qaRun(){
     }
  }
 '''+src[a:]
+ if not campaign:
+  main=main.replace('static inline unsigned qaTick()', (here/'ledge.inc').read_text()+'\nstatic inline unsigned qaTick()')
+  main=main.replace('    g_joy.Update(nullptr);','    g_joy.Update(nullptr);if(qa_scan[51]==0x1242)qaJumpInput();')
+  main=main.replace('    if(qa_scan[51]==0x1237)', '''    if(qa_scan[51]==0x1241 && qa_val[5]==11)qaGeometry(qa_val[2]*256+qa_val[3]);
+    if(qa_scan[51]==0x1242){qaJumpSample();if(qa_scan[17])qa_val[0]=0;}
+    if(qa_scan[51]==0x1237)''')
+ if campaign:
+  main=(here/'campaign_headers.inc').read_text()+'\n'+main
+  main=main.replace('void RunGameFrame();','void qaCampaignInput();\nvoid RunGameFrame();')
+  main=main.replace('    g_joy.Update(nullptr);','    g_joy.Update(nullptr);qaCampaignInput();')
+  main=main.replace('}\nint main(int argc', (here/'campaign.inc').read_text()+'\n}\nint main(int argc')
+  main=main.replace('qaRun();for(int f=0;f<2;f++)','qaCampaign(qa_scan[4],qa_scan[5]);qa_val[4]=127;qa_val[5]=255;for(int f=0;f<5;f++)')
+  main=main.replace('if(qa_scan[51]==0x1237)qa_val[0]=0;','')
+  fmv=Path('Sly1-Release/fmv.cpp').read_text(encoding='utf8')
+  assert 'PlayCutscene(*info, skippable[i]);' in fmv
+  Path('Sly1-Release/qa_movie.cpp').write_text(fmv.replace('PlayCutscene(*info, skippable[i]);','(void)info; // route test skips queued movies'),encoding='utf8')
+  if make.use(['-include','pch.h','-c','Sly1-Release/qa_movie.cpp','-o','objects/qa_movie.o'],'qa_movie').returncode:
+   raise RuntimeError(Path('logs/qa_movie.log').read_text()[-950:])
  Path('Sly1-Release/qa_main.cpp').write_text(main,encoding='utf8')
  Path('qa_host.c').write_text(src,encoding='utf8')
  for n,args in [('qa_main',['-include','pch.h','Sly1-Release/qa_main.cpp']),('qa_host',make.native.inc+['qa_host.c'])]:
@@ -119,5 +152,6 @@ void qaRun(){
    print(Path('logs/'+n+'.log').read_text(errors='replace')[-2200:])
    raise SystemExit(1)
  rep={'main':'qa_main','wii_host':'qa_host'}
- link.link(['objects/'+rep.get(n,n)+'.o' for n in sorted(make.all_names(),key=lambda k:k+'.o')],'levelscan')
-if __name__=='__main__':build()
+ if campaign:rep['fmv']='qa_movie'
+ link.link(['objects/'+rep.get(n,n)+'.o' for n in sorted(make.all_names(),key=lambda k:k+'.o')],'campaignscan' if campaign else 'levelscan')
+if __name__=='__main__':build('--campaign' in sys.argv)

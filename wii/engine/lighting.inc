@@ -1,6 +1,6 @@
-// Bounded static mesh cache. Retain world-space vertices and lighting only
-// while all inputs other than the camera are identical. Recalculate fog and
-// projected shadows for each view. Never cache an animated or warped mesh.
+// Bounded static mesh cache. Never cache animated or warped geometry.
+// Lighting, UV, opacity and fog can change independently. Shadows always
+// use the current frame's projectors, even when all vertex fields match.
 extern "C" unsigned gx_world_serial(void);
 struct StaticBatch {
  const void* src;
@@ -8,6 +8,9 @@ struct StaticBatch {
  unsigned count;
  float alpha,darken,self,du,dv;
  mat4 model;
+ vec3 low,high;
+ unsigned fogId;
+ float uFog;
 };
 static StaticBatch batches[2048];
 static Point baked[32768];
@@ -62,8 +65,7 @@ static void begin_bake(){
 }
 static StaticBatch* lookup(const SUBGLOB& s,const GLOB& g,const RO& o){
  if(g_ptvDrawContext||g.fDynamic||o.fDynamic||g.poseCount||s.cibnd||o.warpType||
-   g.pwarpGlob||s.vertices.size()<8||s.vertices.size()>32768||
-   (activeLights.numDynamicLights&&(o.fDynamicLight||o.trlk==TRLK_Dynamic)))return nullptr;
+   g.pwarpGlob||s.vertices.size()<8||s.vertices.size()>32768)return nullptr;
  unsigned ix=(uintptr_t(&s)*2654435761u)>>21;
  for(unsigned n=0;n<5;n++){
    auto& b=batches[(ix+n)&2047];
@@ -71,15 +73,48 @@ static StaticBatch* lookup(const SUBGLOB& s,const GLOB& g,const RO& o){
  }
  return nullptr;
 }
-static bool hit(StaticBatch* b,const SUBGLOB& s,const RO& o,vec2 scroll){
- if(!b||!b->src||b->count!=s.vertices.size()||b->alpha!=o.uAlpha||
-   b->darken!=o.darken||b->self!=s.unSelfIllum||b->du!=scroll.x||b->dv!=scroll.y||
-   memcmp(&b->model,&o.model,sizeof(mat4)))return false;
- pts.resize(b->count);memcpy(pts.data(),b->first,b->count*sizeof(Point));
- for(auto& p:pts)p.spec=(p.spec&0xffffff00u)|(atmosphere?byteval(fog(p.pos,o)):0);
- return true;
+// Reject only when *every* vertex is behind the same lateral clip plane.
+// Use the transformed world AABB, not the (sometimes approximate) BRX radius.
+// No near/far or occlusion test. Leave a guard band for GX matrix rounding.
+static bool outsideView(vec3 low,vec3 high){
+ const mat4& m=g_pcm->matWorldToClip;
+ const vec3 c=(high+low)*.5f,e=(high-low)*.5f;
+ const vec4 p=m*vec4(c,1);
+ const vec4 pad=glm::abs(m[0])*e.x+glm::abs(m[1])*e.y+glm::abs(m[2])*e.z;
+ const float w=p.w+pad.w+2.f+.001f*(fabsf(p.w)+pad.w);
+ return fabsf(p.x)>w+pad.x||fabsf(p.y)>w+pad.y;
 }
-static void remember(StaticBatch* b,const SUBGLOB& s,const RO& o,vec2 scroll){
+enum class BatchState{Miss,Outside,Ready};
+static BatchState hit(StaticBatch* b,const SUBGLOB& s,const RO& o,vec2 scroll){
+ if(!b||!b->src||b->count!=s.vertices.size()||
+   memcmp(&b->model,&o.model,sizeof(mat4)))return BatchState::Miss;
+ if(outsideView(b->low,b->high))return BatchState::Outside;
+ if(b->darken!=o.darken||b->self!=s.unSelfIllum)return BatchState::Miss;
+ if(activeLights.numDynamicLights&&(o.fDynamicLight||o.trlk==TRLK_Dynamic)&&
+    gather(o,b->low,b->high,true))return BatchState::Miss;
+ Point* points=b->first;
+ const auto* src=s.vertices.data();
+ if(b->du!=scroll.x||b->dv!=scroll.y){
+  // Derive from immutable source UVs to avoid cumulative rounding.
+  for(unsigned j=0;j<b->count;j++)points[j].uv=src[j].uv+scroll;
+  b->du=scroll.x;b->dv=scroll.y;
+ }
+ if(b->alpha!=o.uAlpha){
+  for(unsigned j=0;j<b->count;j++)
+   points[j].color=(points[j].color&0xffffff00u)|byteval(src[j].color.a*o.uAlpha);
+  b->alpha=o.uAlpha;
+ }
+ unsigned id=atmosphere?fogRevision:0;
+ if(b->fogId!=id||b->uFog!=o.uFog){
+  for(unsigned j=0;j<b->count;j++){
+   Point& p=points[j];p.spec=(p.spec&0xffffff00u)|(id?byteval(fog(p.pos,o)):0u);
+  }
+  b->fogId=id;b->uFog=o.uFog;
+ }
+ drawPoints=points;
+ return BatchState::Ready;
+}
+static void remember(StaticBatch* b,const SUBGLOB& s,const RO& o,vec2 scroll,vec3 low,vec3 high){
  if(!b)return;
  if(!b->src||b->count!=pts.size()){
   Point* page=makeRoom(pts.size());if(!page)return;
@@ -87,5 +122,6 @@ static void remember(StaticBatch* b,const SUBGLOB& s,const RO& o,vec2 scroll){
  }
  b->src=s.vertices.data();b->alpha=o.uAlpha;b->darken=o.darken;b->self=s.unSelfIllum;
  b->du=scroll.x;b->dv=scroll.y;b->model=o.model;
+ b->low=low;b->high=high;b->fogId=atmosphere?fogRevision:0;b->uFog=o.uFog;
  memcpy(b->first,pts.data(),pts.size()*sizeof(Point));
 }

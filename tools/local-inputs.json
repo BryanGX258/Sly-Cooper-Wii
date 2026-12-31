@@ -159,41 +159,20 @@
    ]
   ]
  ],
- "wii/engine/bsp_port.py": [],
+ "wii/engine/bsp_port.py": [
+  [
+   "src/Sly1-Release/bsp.cpp",
+   13098,
+   13174,
+   "f73710660329c45c3e22c5dcd1314057986d1ca3613efe696ffcd538f543f263",
+   []
+  ]
+ ],
  "wii/engine/check_save.py": [],
  "wii/engine/console.c": [],
  "wii/engine/diagnose.py": [],
  "wii/engine/display.c": [],
- "wii/engine/draw.inc": [
-  [
-   "src/Sly1-Release/render.cpp",
-   32116,
-   32166,
-   "2a3b83b75daa1b9e6c81c48618fefa6e7a87c175516014531e900894b20513f0",
-   [
-    [
-     4,
-     6,
-     "\n"
-    ],
-    [
-     32,
-     33,
-     ""
-    ],
-    [
-     39,
-     40,
-     ""
-    ],
-    [
-     46,
-     47,
-     ""
-    ]
-   ]
-  ]
- ],
+ "wii/engine/draw.inc": [],
  "wii/engine/fields.py": [
   [
    "src/Sly1-Release/pnt.cpp",
@@ -299,6 +278,7 @@
  "wii/engine/hud.c": [],
  "wii/engine/hud.hpp": [],
  "wii/engine/hud.py": [],
+ "wii/engine/ledge.inc": [],
  "wii/engine/lighting.inc": [],
  "wii/engine/link.py": [],
  "wii/engine/make.py": [],
@@ -1238,8 +1218,15 @@
    ]
   ]
  ],
+ "wii/test/campaign.inc": [],
+ "wii/test/campaign.py": [],
+ "wii/test/campaign_headers.inc": [],
  "wii/test/check_levels.py": [],
+ "wii/test/compare.py": [],
  "wii/test/cost.py": [],
+ "wii/test/grip_check.py": [],
+ "wii/test/jump_test.py": [],
+ "wii/test/ledge.inc": [],
  "wii/test/levels.py": [],
  "wii/test/mount.cpp": [],
  "wii/test/mount.py": [],
