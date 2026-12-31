@@ -1,0 +1,69 @@
+// 48 kHz stereo DMA. Mixing and callbacks run on an LWP thread.
+// The interrupt only hands off a ready block. A late block inserts silence.
+static Device *g_output;
+static constexpr int N=4;
+static uint32_t pcm[N][kFrames] __attribute__((aligned(32)));
+static uint32_t quiet[kFrames] __attribute__((aligned(32)));
+static std::atomic<unsigned> consumed,produced;
+static sem_t available;
+static std::atomic<unsigned> audible{0},level{0};
+extern "C" unsigned audio_playing(){return audible.load();}
+extern "C" unsigned audio_level(){return level.load();}
+extern "C" unsigned mixing_count(){return produced.load();}
+extern "C" unsigned dma_count(){return consumed.load();}
+static void feed(){
+ unsigned i=consumed.load(std::memory_order_relaxed);
+ if(produced.load(std::memory_order_acquire)==i){
+  AUDIO_InitDMA((uint32_t)quiet,sizeof(quiet));return;
+ }
+ AUDIO_InitDMA((uint32_t)pcm[i%N],sizeof(quiet));
+ consumed.store(i+1,std::memory_order_release);
+ LWP_SemPost(available);
+}
+static void* output_thread(void *arg){
+ auto@@local_3@@)){
+  LWP_SemWait(available);
+  if(d.stop.load())break;
+  auto i=produced.load(std::memory_order_relaxed);
+  auto* block=pcm[i%N];
+  {
+   std::lock_guard<wii::recursive_mutex> lock(@@local_2@@
+  }
+  unsigned peak=0;
+  for(unsigned j=0;j<kFrames;j++){
+   uint16_t l=ToPcm16(d.mix[j*2]),r=ToPcm16(d.mix[j*2+1]);
+   peak=std::max(peak,(unsigned)std::abs((int16_t)l));
+   block[j]=(uint32_t(r)<<16)|l;
+  }
+  level.store(peak);
+  if(peak>128)audible.store(1);
+  DCStoreRange(block,sizeof(quiet));
+  produced.store(i+1,std::memory_order_release);
+ }
+ return nullptr;
+}
+static void StopOutput(Device& d){
+ if(d.started){
+  AUDIO_StopDMA();AUDIO_RegisterDMACallback(nullptr);
+  d.stop=true;LWP_SemPost(available);
+  LWP_JoinThread(d.th,nullptr);
+ }
+ if(d.semReady)LWP_SemDestroy(available);
+}
+@@local_1@@auto *v:voices)delete v;
+ for(auto *s:submixes)delete s;
+ for(auto @@local_0@@if(g_output)return E_FAIL;
+ auto* e=new IXAudio2;
+ auto* d=new Device;
+ e->native=d;d->engine=e;
+ consumed=0;produced=0;audible=0;level=0;
+ AUDIO_Init(nullptr);AUDIO_StopDMA();AUDIO_SetDSPSampleRate(AI_SAMPLERATE_48KHZ);
+ DCStoreRange(quiet,sizeof(quiet));
+ // At most two ready buffers, one latched by DSP and one playing.
+ d->semReady=LWP_SemInit(&available,2,3)==0;
+ if(!d->semReady||LWP_CreateThread(&d->th,output_thread,d,nullptr,65536,89)){e->Release();return E_FAIL;}
+ d->started=true;
+ g_output=d;*out=e;
+ AUDIO_RegisterDMACallback(feed);
+ feed();AUDIO_StartDMA();return S_OK;
+}

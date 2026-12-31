@@ -1,0 +1,70 @@
+"""Adapt the pinned Sly1-safehouse Input.cpp at the hardware boundary only."""
+from pathlib import Path
+pad=Path(__file__).resolve().parent
+root=pad.parents[1]
+src=root/'src/Sly1-Release'
+lines=(src/'Input.cpp').read_text(encoding='utf-8-sig').splitlines(keepends=True)
+assert lines[942].startswith('void JOY::Update') and lines[1077].startswith('void AddCode')
+def part(a,b):
+    return ''.join(lines[a-1:b])
+text='''// Generated from Sly1-safehouse 7d4e9ef by pad/generate.py.
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <ps2wii/input.hpp>
+#define u64 OGC_uint64
+#define s8 OGC_int8
+#define s64 OGC_int64
+#define BOOL OGC_BOOL
+#include <wiiuse/wpad.h>
+#include <ogc/pad.h>
+#undef BOOL
+#undef s64
+#undef s8
+#undef u64
+#ifdef CANE_PAD_TEST
+#include "TestInput.h"
+#else
+'''+part(1,13)+'''#endif
+'''+part(34,90)+'''#ifndef CANE_PAD_TEST
+'''+part(91,194)+'''#endif
+'''+part(210,217)+part(220,257)+part(259,267)+part(278,314)+'''
+}
+'''+(pad/'hardware.inc').read_text(encoding='utf-8')+'''
+#ifndef CANE_PAD_TEST
+'''+part(644,668)+'''#endif
+'''+part(943,953)+'''
+    (void)window;
+    float xRaw=0, yRaw=0, x2Raw=0, y2Raw=0@@local_1@@f;
+    if(wiiStarted){
+        ps2wii::input::poll();
+        for(int id=0; id<8; id++){
+            const auto& input=Device(id);
+            if(!input.connected){modifiers[id]={};continue;}
+            auto kind=ControllerKind(id);
+            if(id<4){
+                unsigned homeMask=WPAD_BUTTON_HOME;
+                if(kind==Kind::Classic)homeMask |= WPAD_CLASSIC_BUTTON_HOME;
+                if(WPAD_ButtonsHeld(id)&homeMask)homeRequested=true;
+            }
+            GLFWgamepadstate candidate{};
+            BuildGamepad(input,kind,modifiers[id],candidate);
+            float activity=GamepadActivity(candidate);
+            bool tied=id@@local_0@@tied){
+                state=candidate;
+                activeJoystickId=id;
+                bestActivity=activity;
+                haveGamepadState=true;
+            }
+        }
+    }
+'''+part(1001,1039)+'''
+    if(previousJoystickId!=JOYID_Nil&&previousJoystickId!=joystickId)Motor(previousJoystickId,false);
+'''+part(1046,1053)+part(1067,1075)+part(1078,1109)+'''
+#ifndef CANE_PAD_TEST
+'''+part(1110,1152)+'''#endif
+'''+part(1153,len(lines))
+text=text.replace('SetSdlRumble(', 'SetWiiRumble(')
+(pad/'InputWii.cpp').write_text(text,encoding='utf8')
+

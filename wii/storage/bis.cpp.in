@@ -1,0 +1,118 @@
+// Wii implementation of the PCBRX stream declared by ProjectCane's bis.h.
+// On-disk fields are little-endian. Raw blobs (UTF-8 and pixel blocks) stay byte-exact.
+// m_cb and m_ib cache the size and cursor in BOTH modes. This avoids tellg/seekg on
+// every reference in a language table, and bounds checks apply before any copy.
+#include "bis.h"
+#include <bit>
+#include <limits>
+
+static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559);
+
+CBinaryInputStream::CBinaryInputStream() = default;
+CBinaryInputStream::CBinaryInputStream(const std::string& name) { OpenFile(name); }
+CBinaryInputStream::~CBinaryInputStream() { Close()@@local_11@@ m_ib = 0;
+}
+
+void CBinaryInputStream::OpenFile(const std::string& name) {
+    Close();
+    file.open(name.c_str(), std::ios::in | @@local_10@@.is_open()) throw std::runtime_error("PCBRX: cannot open " + name);
+    const std::streamoff @@local_9@@
+        || !file.seekg(0, std::ios::beg)) {
+        Close();
+        throw std::runtime_error("PCBRX: invalid length or seek on " + name);
+    }
+    m_cb = static_cast<std::size_t>(end);
+    m_bisk = BISK_File@@local_8@@ || (cb && !pv)) throw std::invalid_argument("PCBRX: invalid memory view")@@local_7@@
+    m_bisk = BISK_Mem;
+}
+
+std::size_t CBinaryInputStream::GetOffset() {
+    if (m_bisk == BISK_Nil) throw std::runtime_error("PCBRX: closed stream");
+    return m_ib;
+}
+std::size_t CBinaryInputStream::GetSize() { return m_cb; }
+std::size_t CBinaryInputStream::Remaining() { return m_cb - GetOffset(@@local_6@@m_bisk == BISK_Nil || offset > m_cb) throw std::runtime_error("PCBRX: invalid offset");
+    if (m_bisk == BISK_File) {
+        if (offset == m_ib && file.good()) return;
+        file.clear();
+        if (!@@local_5@@)
+            throw std::runtime_error("PCBRX: failed seek");
+    }
+    m_ib = offset;
+@@local_4@@ auto step = static_cast<std::size_t>(n);
+    const auto pad = (step - (GetOffset() % step)) % step;
+    if (pad > Remaining()) throw std::runtime_error("PCBRX: truncated padding");
+    if (pad) Seek(m_ib + pad);
+}
+
+void CBinaryInputStream::ReadBytes(void* dst, std::size_t n) {
+    if (!n) return;
+    if (!dst) throw std::invalid_argument("PCBRX: null destination");
+    if (n > Remaining()) throw std::runtime_error("PCBRX: truncated data");
+    if (m_bisk == BISK_Mem) {
+        std::memcpy(dst, m_pb + m_ib, n);
+    } else {
+        if (n @@local_3@@PCBRX: read too large");
+        const auto transfer = static_cast<std::streamsize>(n);
+        if (!file.read(static_cast<char*>(dst), transfer) || file.gcount() != transfer)
+            throw std::runtime_error("PCBRX: SD read failed");
+    }
+    m_ib += n;
+}
+
+byte CBinaryInputStream::U8Read() {
+    byte v;
+    ReadBytes(&v, 1);
+    return v;
+}
+uint16_t CBinaryInputStream::U16Read() {
+    std::uint8_t b[2];
+    ReadBytes(b, sizeof b);
+    return static_cast<std::uint16_t>(b[0] | (b[1] << 8));
+}
+uint32_t CBinaryInputStream::U32Read() {
+    std::uint8_t b[4];
+    ReadBytes(b, sizeof b);
+    return std::uint32_t(b[0]) | (std::uint32_t(b[1]) << 8)
+        | (std::uint32_t(b[2]) << 16) | (std::uint32_t(b[3]) << 24);
+}
+
+int8_t CBinaryInputStream::S8Read() { return std::bit_cast<int8_t>(U8Read()); }
+int16_t CBinaryInputStream::S16Read() { return std::bit_cast<int16_t>(U16Read()); }
+int32_t CBinaryInputStream::S32Read() { return std::bit_cast<int32_t>(U32Read()); }
+float CBinaryInputStream::F32Read() { return std::bit_cast<float>(U32Read()); }
+
+// List initialization sequences reads from left to right, even on GCC/PowerPC.
+glm::vec2 CBinaryInputStream::ReadVector2() { return glm::vec2{F32Read(), F32Read()}; }
+glm::vec3 CBinaryInputStream::ReadVector() { return glm::vec3{F32Read(), F32Read(), F32Read()}; }
+glm::vec4 CBinaryInputStream::ReadVector4() { return glm::vec4@@local_2@@
+glm::mat3 CBinaryInputStream::ReadMatrix() { return glm::mat3{ReadVector(), ReadVector(), ReadVector()}; }
+glm::mat4 CBinaryInputStream::ReadMatrix4() {
+    // BRX MATRIX4 is packed to 12 scalars, not 16.
+    glm::mat4 m(1.f);
+    for (int j = 0; j < 4; ++j) m[j] = glm::vec4(ReadVector(), j == 3 ? 1.f : 0.f);
+    return m@@local_1@@ auto n = U16Read();
+    if (n > Remaining()) throw std::runtime_error("PCBRX: truncated string");
+    std::shared_ptr<char[]> out(new char[std::size_t(n) + 1]);
+    ReadBytes(out.get(), n);
+    out[n] = '\0';
+    return out;
+}
+std::string CBinaryInputStream::ReadStringSw() {
+    const auto n = U16Read();
+    if (n > Remaining()) throw std::runtime_error("PCBRX: truncated string");
+    std::string out(n, '\0');
+    ReadBytes(out.data(), n);
+    return out;
+}
+std::string CBinaryInputStream::ReadFixedString32NoAlloc() {
+    char buf[33]{};
+    ReadBytes(buf, 32);
+    return std::string(buf@@local_0@@ buf[32];
+    ReadBytes(buf, sizeof buf);
+    if (!buf[0]) return {};
+    std::shared_ptr<char[]> out(new char[33]);
+    std::memcpy(out.get(), buf, 32);
+    out[32] = '\0';
+    return out;
+}

@@ -1,0 +1,115 @@
+// Hardware validation, separate executable. Exercise the game functions on PowerPC.
+#include "Sly1-Release/sound.cpp"
+#include "jump.h"
+#include "geom.h"
+#include "Input.h"
+#include "sizes.h"
+#include "shd.h"
+#include "font.h"
+#include "mesh_probe.inc"
+extern int WiiProbeMovie(uint8_t*,uint32_t);
+extern bool WiiHomeRequested();
+extern "C" {
+ unsigned mixing_count();unsigned dma_count();unsigned audio_playing();
+ void screen(void);
+ void wait_frame(void);
+ void console_stable(void);
+ bool home_button(void);
+ void quit(void);
+ unsigned gx_bytes();int gx_mem2();
+ void badges(int,int,int);
+ extern unsigned char data_movie[];
+ extern const unsigned char data_splash[],data_headers[],data_paris[],data_bank[],data_mus[];
+}
+bool g_fDeveloperDebugMode=false;
+
+static CFontBrx splashFont;
+static bool displayFont;
+extern "C" void caption(void){
+ showFace();
+ if(!displayFont)return;
+ const char name[]="Sly Raccoon";
+ float xs[sizeof name],x=55;
+ for(unsigned i=0;i<sizeof(name)-1;i++){
+  xs[i]=x;x+=splashFont.DxFromCh(name[i]);
+ }
+ splashFont.DrawGlyphRun(name,xs,sizeof(name)-1,369,{1.f,.83f,.29f,1.f});
+}
+static int ok=0,total=0;
+static void check(bool valid,const char* caption){
+ for(int f=0;f<4;f++)wait_frame();
+ ++total;if(valid)++ok;
+ std::printf("   %-42s %s\n",caption,valid?"OK":"ERROR");fflush(stdout);
+}
+static void ReadWorlds(){
+ CBinaryInputStream f;
+ unsigned n=0;
+ f.OpenMemory(SIZE_HEADERS,data_headers);
+ for(int i=0;i<46;i++){
+  if(f.U32Read()==0x52424350&&f.U32Read()==17&&!f.ReadFixedString32NoAlloc().empty())n++;
+  f.Seek((i+1)*40);
+ }
+ check(n==46 && !f.Remaining(),"46 cabeceras PCBRX / PAL / castellano");
+ f.OpenMemory(SIZE_PARIS,data_paris);
+ GEOM geo{};
+ InitGeom(&geo);ReadGeom(&geo,&f);
+ check(geo.cpos==7116&&geo.csurf==7545&&geo.cedge==8794&&!f.Remaining(),"Paris / 7545 superficies de colision");
+ f.OpenMemory(SIZE_SPLASH,data_splash);
+ f.Seek(176);LoadBitmapsFromBrx(&f);f.Seek(156192);
+ LoadTexturesFromBrx(&f);
+ check(g_cbmp==64&&g_abmp[63].glDiffuseMap==64&&f.Remaining()==6420,"GX / 64 texturas del nivel Splash");
+ f.Seek(5598);splashFont.LoadFromBrx(&f);
+ displayFont=splashFont.m_cglyff==163&&splashFont.m_pbmp==&g_abmp.at(60)&&splashFont.PglyffFromCh('S')&&f.GetOffset()==6918;
+ splashFont.PushScaling(.78f,.78f);
+ check(displayFont,"Fuente de Splash / 163 caracteres");
+ check(loadFace(),"GX 3D / 388 triangulos de Sly");
+ check(WiiProbeMovie(data_movie,SIZE_MOVIE)==5,"Video MPEG-2 / 5 cuadros a 640 x 480");
+ if(g_cbmp==64)badges(g_abmp[61].glDiffuseMap,g_abmp[62].glDiffuseMap,g_abmp[63].glDiffuseMap);
+ auto jt=std::make_unique<JT>();jt->jtjk=0;
+ jt->dvGravity={0,0,-1600};jt->xf.v={42,10,0};jt->xf.posWorld=jt->posBaseXp=geo.apos.at(0);
+ glm::vec3 v{},still{};float flight=0;
+ GetJtJumpVelocity(jt.get(),&v);
+ int found=FTimeJtJumpToTarget(jt.get(),&jt->xf.posWorld,&v,&jt->xf.posWorld,&still,&flight);
+ check(found&&v.x==42&&v.y==10&&fabsf(v.z*v.z/3200-DZ_JtStandingJump)<.002f&&fabsf(flight-v.z/800)<.001f,"Salto de Sly / altura y tiempo en el aire");
+}
+static bool ReadAudio(){
+ EFFECTBANK bank{};bank.bytes.assign(data_bank,data_bank+SIZE_BANK);
+ check(Parse989SfxBank(bank)&&bank.sounds.size()==169,"Banco Common / 169 efectos");
+ bool parsed=LoadMusic989Bytes(std::vector<uint8_t>(data_mus,data_mus+SIZE_MUS));
+ check(parsed&&s_music989.segmentOffsets.size()>2,"Musica de Paris / MMID y muestras ADPCM");
+ if(!parsed)return false;
+ bool ready=EnsureMusicEngine();
+ check(ready,"Mezclador / salida estereo a 48 kHz");
+ if(!ready)return false;
+ s_music989.registers=s_amRegisters;
+ s_musicStream.musid=static_cast<MUSID>(0x15b);
+ s_musicStream.state=MusicState::Loaded;
+ SetMasterVolume(.85f)@@local_3@@
+ @@local_2@@wii::thread(MusicWorkerMain);
+ return true;
+}
+int main(){
+ g_gl.width=640;g_gl.height=480;
+ screen();for(int f=0;f<4;f++)wait_frame();
+ std::printf("\x1b[2;0H\x1b[36;1m   SLY 1    /    DIAGNOSTICO DEL MOTOR    /    WII\x1b[0m\n\n");
+ std::printf("   Prueba de componentes. No inicia la partida.\n\n");
+ fflush(stdout);
+ bool ready=false;
+ try{ReadWorlds();check(StartupControllerInput(),"Entrada de mandos / inicializacion");ready=ReadAudio(@@local_1@@   Error: %.47s\n",e.what());}
+ for(int i=0;ready&&i<200&&!audio_playing()&&!home_button();i++){
+  g_joy.Update(nullptr);if(WiiHomeRequested()||g_joy.IsPressed(BTN_START))break;
+  wait_frame();
+ }
+ check(audio_playing()&&dma_count()>0,"Secuenciador 989 / muestras de audio");
+ std::printf("\n   %d de 12 pruebas superadas.\n\n",ok);
+ std::printf("   HOME o START para salir. \n");fflush(stdout);console_stable();
+
+ while(!home_button()){
+  g_joy.Update(nullptr);
+  if(WiiHomeRequested()||g_joy.IsPressed(BTN_START))break;
+
+  wait_frame()@@local_0@@
+ DestroyRetiredSourceVoicesImmediately();
+ if(s_xaudio2){s_xaudio2->Release();s_xaudio2=nullptr;}
+ ShutdownControllerInput();quit();return 0;
+}

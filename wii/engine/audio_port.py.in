@@ -1,0 +1,39 @@
+from pathlib import Path
+import re
+here=Path(__file__).parent
+def wavadapt(s):
+
+ s=s.replace('static thread_local int recursionDepth = 0;', 'static int recursionDepth = 0; // Serialized by the music lock on Wii.')
+
+ s=s.replace("static std::atomic<uint64_t> s_audioVoiceSerial{0};","static uint64_t NextVoiceSerial() { static uint64_t serial; static wii::mutex m; std::lock_guard<wii::mutex> g(m); return ++serial; }").replace("++s_audioVoiceSerial","NextVoiceSerial()")
+ k='bool LoadMusic989Mus(const std::filesystem::path& path)'
+ a=s.index(k);b=s.index('if (data.size()',a)
+ s=s[:a]+'static bool LoadMusic989Bytes(const std::vector<uint8_t>& data);\\n'.replace('\\n','\n')+s[a:b]+"return LoadMusic989Bytes(data);\n}\nstatic bool LoadMusic989Bytes(const std::vector<uint8_t>& data){\n    "+s[b:]
+
+ for a,b in [('std::thread','wii::thread'),('std::recursive_mutex','wii::recursive_mutex'),('std::mutex','wii::mutex'),('std::condition_variable','wii::condition_variable'),('std::this_thread::sleep_for','wii::sleep_for'),('#elif !defined(__ANDROID__) && !defined(__SWITCH__)','#elif !defined(CANE_WII) && !defined(__ANDROID__)')]:s=s.replace(a,b)
+ s=s.replace('@@local_4@@','wii::le(value, bytes.data() + offset);')
+ s=re.sub(r'std::memcpy\(&([\w.]+), ((?:file|grain.data)\.data\(\)[^,]*), [^\n]+?\);',r'wii::le(\1, \2);',s)
+ s=s.replace('@@local_3@@','{ auto q=grain.data.data()+index*sizeof(value); auto v=reinterpret_cast<const uint8_t*>(&value);for(unsigned i=0;i<sizeof(value);i++)q[i]=v[sizeof(value)-1-i]; }')
+ k='@@local_2@@'
+ assert k in s
+ s=s.replace(k,k+'''
+            auto width = format.bitsPerSample / 8u;
+            if(width > 1 && width <= 4)for(size_t j=0; j+width<=pcm.size();j+=width)
+                std::reverse(pcm.begin()+j,pcm.begin()+j+width);''')
+ return s
+def setup(write):
+ for f in ['threads.hpp']:
+  write('platform/'+f,(here/f).read_bytes())
+ inp=here/'upstream'
+ h=(inp/'sw_audio_switch.h').read_text(encoding='utf8')
+ h=h.replace('#pragma once','#pragma once\n#include "threads.hpp"\n#undef TRUE\n#undef FALSE').replace('std::mutex','wii::mutex')
+ write('platform/audio_linux.h',h.encode())
+ s=(inp/'sw_audio_switch.cpp').read_text(encoding='utf8')
+ s=s.replace('#include "audio_switch.h"','#include "audio_linux.h"').replace('#include "runtime.h"','').replace('#include <switch.h>','#include <ogc/audio.h>\n#include <ogc/cache.h>')
+ s=s[:s.index('    RMutex lock{};')]+'''    wii::recursive_mutex lock;
+    lwp_t th{};
+    bool started=false,semReady=false;
+    std::atomic<bool> stop{false};
+'''+s[s.index('    std::array<float, kFrames * 2> mix'):s.index('Result FillAndQueue')]+(here/'output.inc').read_text()
+ s=s.replace('std::mutex','wii::mutex').replace('@@local_1@@','static_cast<Device*>(native)->lock.lock();').replace('@@local_0@@','static_cast<Device*>(native)->lock.unlock();')
+ write('platform/mixer.cpp',s.encode())

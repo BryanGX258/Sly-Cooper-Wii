@@ -1,0 +1,31 @@
+"""Share the PCBRX triangle reader with the native fixed-function renderer."""
+from pathlib import Path
+here=Path(__file__).parent
+def setup(write):
+ write('Sly1-Release/mesh.hpp',(here/'mesh.hpp').read_bytes())
+def apply(name,buf):
+ if name=='render.cpp':
+  s=buf.decode('utf-8-sig').replace('\r\n','\n')
+  key='void DrawGlob(RPL* prpl)\n{'
+  if s.count(key)!=1: raise ValueError('DrawGlob signature')
+  return s.replace(key,'#include "mesh.hpp"\n'+(here/'opaque.inc').read_text()+'\n'+key+'\n if(TryWiiOpaque(prpl))return;').encode()
+ if name!='glob.cpp':return buf
+ s=buf.decode('utf-8-sig').replace('\r\n','\n')
+ a=s.index('                // Loading submodel origin')
+ b=s.index('                if (pglobset->cpose != 0)',a)
+ c=s[a:b].replace('pglobset->aglob[i].asubglob[a].','subglob.')
+ c=c.replace('                @@local_1@@','')
+ k=c.index('                subglob.pshd')
+ c=c[:k]+c[c.index('\n',k):]
+ c=c.replace('                ', '    ')
+ c+='\n    subglob.indexCount=triangleCount*3u;\n'
+ s=s[:a]+'''                @@local_0@@
+                ReadWiiSubglob(&subglob,pbis);
+                const auto vertexCount=subglob.vertices.size();
+                if (subglob.shdID<0 || (size_t)subglob.shdID>=g_ashd.size())
+                  throw std::runtime_error("PCBRX shader index out of range");
+                subglob.pshd=&g_ashd[subglob.shdID];
+'''+s[b:]
+ i=s.index('void LoadGlobsetFromBrx(')
+ return (s[:i]+'void ReadWiiSubglob(SUBGLOB* dst,CBinaryInputStream* pbis){\n    auto& subglob=*dst;\n'+c+'}\n\n'+s[i:]).encode()
+

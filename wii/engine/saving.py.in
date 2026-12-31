@@ -1,0 +1,89 @@
+"""Patch ProjectCane save slots and system settings for libfat's non-replacing rename."""
+_IO = r'''
+// libfat refuses to rename over an existing entry. Keep the previous file
+// under .bak while publishing the checked .tmp on the same volume.
+namespace wii_save {
+namespace fs = std::filesystem;
+static_assert(sizeof(SettingsFileHeader)==sizeof(SaveFileHeader));
+fs::path backup(fs::path p){ p += ".bak"; return p; }
+
+// 0 = absent, 1 = regular file, -1 = a directory or an I/O failure.
+int state(const fs::path& p){
+    std::error_code ec;
+    const auto s=fs::status(p,ec);
+    if(s.type()==fs::file_type::not_found) return 0;
+    return (!ec && fs::is_regular_file(s))?1:-1;
+}
+bool verified(const fs::path& p, bool settings){
+    std::ifstream stream(p,std::ios::binary);
+    SaveFileHeader h@@local_0@@h),sizeof(h)) ||
+       std::memcmp(h.magic,settings?kSettingsMagic:kSaveMagic,8) ||
+       !h.version || h.version>(settings?kSettingsVersion:kSaveVersion) ||
+       !h.payloadSize || h.payloadSize>1024u*1024u) return false;
+    std::vector<uint8_t> data(h.payloadSize);
+    return stream.read(reinterpret_cast<char*>(data.data()),data.size()) &&
+           SaveChecksum(data.data(),data.size())==h.checksum;
+}
+fs::path readable(const fs::path& p,bool settings){
+    if(verified(p,settings)) return p;
+    const auto old=backup(p);
+    if(!verified(old,settings)) return p;
+    if(state(p)==0){
+        std::error_code ec;
+        fs::rename(old,p,ec);
+        if(!ec) return p;
+    }
+    // Includes read-only media and an invalid current generation.
+    return old;
+}
+bool publish(const fs::path& tmp,const fs::path& p,bool settings){
+    if(!verified(tmp,settings)) return false;
+    std::error_code ec;
+    const auto old=backup(p);
+    int current=state(p), previous=state(old);
+    if(current<0 || previous<0) return false;
+    if(current){
+        // Never replace an unreadable save or erase the sole valid backup.
+        if(!verified(p,settings)) return false;
+        if(previous && (!verified(old,settings) || !fs::remove(old,ec) || ec)) return false;
+        fs::rename(p,old,ec);
+        if(ec) return false;
+    }
+    fs::rename(tmp,p,ec);
+    if(ec){
+        if(current) fs::rename(old,p,ec);
+        return false;
+    }
+    // Keep .bak for recovery, even after a successful commit.
+    return verified(p,settings);
+}
+bool eraseSlot(const fs::path& p){
+    // Erasing an in-game slot must not resurrect it from .bak on reboot.
+    std::error_code ec;
+    for(const auto& file:{backup(p),p}){
+        const int present=state(file);
+        if(present<0 || (present && (!fs::remove(file,ec) || ec))) return false;
+    }
+    return true;
+}
+}
+'''
+
+def apply(filename,buf):
+    if filename!='save.cpp': return buf
+    s=buf.decode('utf-8-sig').replace('\r\n','\n')
+    def sub(key,value,n=1):
+        nonlocal s
+        if s.count(key)!=n: raise ValueError('save.cpp changed: '+key)
+        s=s.replace(key,value)
+    sub('#include <iterator>','#include <iterator>\n#include <vector>')
+    key='std::filesystem::path SaveDirectory()'
+    sub(key,_IO+'\n'+key)
+    for path,settings in [('SaveSlotPath(slot)','false'),('SystemSettingsPath()','true')]:
+        sub('std::ifstream stream('+path+',','std::ifstream stream(wii_save::readable('+path+', '+settings+'),')
+    key='return cane::AtomicReplace(temporary, path);'
+    if s.count(key)!=2: raise ValueError('Unexpected save writers')
+    for settings in ['false','true']:
+        s=s.replace(key,'return stream && wii_save::publish(temporary, path, '+settings+');',1)
+    sub('std::filesystem::remove(path, ec);','if(!wii_save::eraseSlot(path)) return false;')
+    return s.encode()

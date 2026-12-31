@@ -1,0 +1,45 @@
+"""Port HUD glyph batches, unbatched quads, logo and letterboxing to the Wii TEV."""
+from pathlib import Path
+import re
+def setup(write):
+ write('Sly1-Release/gx_ui.h',Path(__file__).with_name('gui.h').read_bytes())
+def apply(name,buf):
+ if name not in ('font.cpp','logo.cpp','letterbox.cpp'):return buf
+ s=buf.decode('utf8').replace('\r\n','\n')
+ def span(start,end,replacement):
+  nonlocal s
+  a=s.index(start);b=s.index(end,a+1)
+  s=s[:a]+replacement+s[b:]
+ begin='cane_gui_begin(g_gl.width,g_gl.height);'
+ if name=='font.cpp':
+  span('GLuint GuiNearestSampler()', 'void AppendQuad(','''void BindGlyphTexture(GLuint texture,bool nearest){
+  wii_gui::texture=texture;wii_gui::point=nearest;
+ }
+ ''')
+  span('const GLsizeiptr byteCount =','vertices.clear();','cane_gui_triangles(texture,nearest,vertices.data(),vertices.size());\n  ')
+  span('void BeginGlyphDraw()', '#if defined(CANE_SAFEHOUSE)','void BeginGlyphDraw(){'+begin+'}\n void EndGlyphDraw(){cane_gui_end();}\n')
+  span('scissorWasEnabled = glIsEnabled','const float clipLeft','scissorWasEnabled=GL_TRUE;\n cane_gui_clip(previousScissorBox);\n  ')
+  span('glEnable(GL_SCISSOR_TEST);','appliedClip = true;', 'cane_gui_scissor(scissorLeft,scissorBottom,scissorWidth,scissorHeight);\n  ')
+  span('if (appliedClip)\n','\n}\n\nvoid CFontBrx::LoadFromBrx','if(appliedClip)cane_gui_scissor@@local_0@@')
+  span('void CFontBrx::SetupDraw()', 'float CFontBrx::DxDrawCh(','''void CFontBrx::SetupDraw(){
+  BeginGlyphDraw();BindGlyphTexture(m_pbmp?m_pbmp->glDiffuseMap:0,FGuiSpriteFont(this));
+ }
+ ''')
+  for uv,color in [('glm::vec4(s0,t0,s1,t1)','rgba')]*2+[('uvRect','color'),('glm::vec4(u0,v0,u1,v1)','color')]:
+   a=s.index('glUniformMatrix4fv(u_modelLoc,')
+   b=s.index(';',s.index('glDrawElements(',a))+1
+   s=s[:a]+'wii_gui::quad(model,'+uv+','+color+');'+s[b:]
+  span('void CFontBrx::CleanUpDraw()', 'CFontBrx* PfontFromFont(int fontk)','void CFontBrx::CleanUpDraw(){EndGlyphDraw();}\n')
+  span('glActiveTexture(GL_TEXTURE0);','\n}', 'BindGlyphTexture(texture,false);')
+ if name=='logo.cpp':
+  span('// Set up UVs','\n}\n\nLOGO g_logo;',begin+'''
+    wii_gui::rect(texture,x,y+height,width,-height,glm::vec4(1.f));
+    cane_gui_end();''')
+ if name=='letterbox.cpp':
+  span('const GLboolean depthTestEnabled','\n}\nLETTERBOX g_letterbox;',begin+'''
+    wii_gui::rect(0,0,0,screenWidth,barHeight,{0,0,0,1});
+    wii_gui::rect(0,0,screenHeight-barHeight,screenWidth,barHeight,{0,0,0,1});
+    cane_gui_end();''')
+ assert not re.search(r'\bgl[A-Z]\w+\(',s),name
+ return ('#include "gx_ui.h"\n'+s).encode()
+

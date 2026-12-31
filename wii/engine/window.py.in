@@ -1,0 +1,103 @@
+"""Use the fixed TV output and JOY input. Run after adapt.amend and native.main."""
+
+def apply(filename, buf):
+    if filename not in ('cpman.cpp','cptn.cpp','binoc.cpp','gl.cpp','prompt.cpp','save.cpp','main.cpp'):
+        return buf
+    s=buf.decode('utf-8-sig').replace('\r\n','\n')
+    def span(first, following, replacement=''):
+        nonlocal s
+        a=s.index(first)
+        b=s.index(following,a+len(first))
+        s=s[:a]+replacement+s[b:]
+    def change(before, after, count=1):
+        nonlocal s
+        if s.count(before)!=count: raise ValueError((filename,before))
+        s=s.replace(before,after)
+    if filename=='cpman.cpp':
+        # The manual camera can still move and turn with both sticks.
+        span('    GLFWwindow* window = g_gl.window;', '    // The game clock')
+        span('    if (!g_fDisableInput && glfwGetMouseButton','\tif (pjoy != nullptr && pjoy->uDeflect2')
+        span('if (glfwGetKey(window, GLFW_KEY_W)', 'if (pjoy != nullptr)')
+        span('if (glfwGetKey(window, GLFW_KEY_R)', 'if (glm::length2(dcam)')
+    elif filename=='cptn.cpp':
+        span('#if defined(CANE_SAFEHOUSE)\n\t// The mouse (mouseinput.h:', '\tif (pjoy->IsPressed(BTN_R3)')
+    elif filename=='binoc.cpp':
+        span('        const bool useMouse =','        glm::vec3 posTarget(xReticle')
+        span('const glm::vec3 posNew = useMouse &&','PosSmooth(posCur, posTarget','const glm::vec3 posNew = ')
+        span('    if (g_fMouseCamera && g_gl.window != nullptr)','    if (!fActivate)')
+    elif filename=='gl.cpp':
+        # Unlike a desktop GL context, the console does not have persistent
+        # GL buffer storage. Retain the engine's nonpersistent stream path.
+        span('\t\t// (asked of the context','\n\t}\n\n\treturn s_bufferStorageState')
+        span('bool ApplyInternalResolutionSettings()', 'bool ApplyAspectRatioSettings(','''bool ApplyInternalResolutionSettings()
+{
+    // The EFB and XFB are owned by cane_vi, in NTSC 480i.
+    g_internalResolutionHeight = 0;
+    g_resolutionScalePercent = 100;
+    FrameBufferSizeCallBack(nullptr, 640, 480);
+    return g_gl.renderWidth == 640 && g_gl.renderHeight == 480;
+}
+
+''')
+        span('float imguiOffset = 0.0f;', 'const int outputW =', 'constexpr float imguiOffset = 0.0f;\n\t')
+        span('const int previousSceneW = g_gl.renderWidth;', 'g_gl.UpdateGLProjections();','''g_gl.renderWidth = sceneW;
+    g_gl.renderHeight = sceneH;
+    ''')
+        span('@@local_3@@', 'RecalcCm(g_pcm);','if (g_pcm != nullptr)\n\t\t')
+        change('WindowMode g_windowMode = WindowMode_Windowed;', 'WindowMode g_windowMode = WindowMode_Fullscreen;')
+    elif filename=='main.cpp':
+        # Initialize the original virtual 640 x 492.8 UI even on first launch.
+        change(' if(!StartupControllerInput())return 2;', ''' g_gl.width=640.0f;
+ g_gl.height=480.0f;
+ g_gl.aspectMode=PS2_4_3;
+ g_gl.aspectRatio=4.0f/3.0f;
+ g_gl.uiScale=480.0f/492.80002f;
+ g_gl.uiOrigin.x=320.0f*(1.0f-g_gl.uiScale);
+ g_gl.uiOrigin.y=0;
+ g_fVsync=true;
+ if(!StartupControllerInput())return 2;''')
+        change(' Startup();\n while(cane_alive()', ' Startup();\n if(!ApplyAspectRatioSettings(PS2_4_3))return 3;\n while(cane_alive()')
+    elif filename=='prompt.cpp':
+        span('int KeyboardKeyPressed(', 'int GamepadBindingPressed()')
+        span('    if (g_fDisableControllerInputWhenUnfocused &&','    if (!g_joy.gamepadConnected')
+        span('int KeyboardOrMouseBindingPressed(', 'bool FMappingPrompt(')
+        span('GLFWmonitor* ActiveMonitor()', 'void SelectGuiScale(')
+        change('''    @@local_2@@''','    ApplyInternalResolutionSettings();',2)
+        span('void SelectWindowMode(int direction)', '\n}\n\n#if defined(CANE_SAFEHOUSE)')
+        change('if (response == RESPK_ControllerMapping && !gamepadAvailable)','''if (response == RESPK_MouseCamera || response == RESPK_MouseSensitivity ||
+                response == RESPK_KeyboardMapping || response == RESPK_DisableControllerWhenUnfocused)
+                continue;
+            if (response == RESPK_ControllerMapping && !gamepadAvailable)''')
+        change('VideoMonitorName(g_monitorIndex)', '"Wii AV"')
+        span('case RESPK_Msaa:', 'case RESPK_GuiScale:')
+        span('case RESPK_DrawDistance:', 'case RESPK_Back:')
+        span('case RESPK_AutoIconify:', 'default:')
+        span('    if (fActive != 0 && g_fMouseCamera', '    if (fActive == 0)')
+        span('@@local_1@@', 'if (!s_fKeyboardBindingCaptureArmed)', '''if (prk == PRK_ControllerMapping && s_iKeyboardBindingCapture >= 0)
+    {
+        const int key = GamepadBindingPressed();
+        const int noBinding = -1;
+        ''')
+        change('PRD s_mpprkprd[PRK_Max] =','''static RESPK wiiVideoChoices[] = { RESPK_GuiStyle, RESPK_GuiScale, RESPK_Back };
+PRD s_mpprkprd[PRK_Max] =''')
+        change('s_arespkVideoMenu','wiiVideoChoices',2)
+    elif filename=='save.cpp':
+        change('VideoMonitorName(g_monitorIndex)', '"Wii AV"')
+        span('GLFWmonitor* CurrentMonitor()', 'void ValidateVideoSettings(')
+        change('@@local_0@@','settings.monitorIndex = 0;')
+        span('const int validAnisotropyLevels[]', 'if (!std::isfinite(settings.mouseCameraSensitivity)', 'settings.anisotropicFiltering = 1;\n\t')
+        span('    const int validInternalResolutions[]', 'void ApplySavedVideoSettings(', '''    settings.internalResolutionHeight = 0;
+    settings.resolutionScalePercent = 100;
+    settings.aspectMode = PS2_4_3;
+    settings.frameRate = 60;
+    settings.windowMode = WindowMode_Fullscreen;
+    settings.vsyncEnabled = 1;
+    settings.msaaEnabled = settings.mouseCameraEnabled = 0;
+    settings.msaaSamples = 1;
+}
+
+''')
+        span('const int namedMonitor = VideoMonitorIndexByName(', 'g_targetFrameRate = settings.frameRate;', 'g_monitorIndex = 0;\n    ')
+        span('ApplyAutoIconifySettings(settings.autoIconify', 'g_controllerDeadzone = settings.controllerDeadzone;')
+        span('if (!ApplyInternalResolutionSettings())','if (g_pcm != nullptr)')
+    return s.encode('utf-8')

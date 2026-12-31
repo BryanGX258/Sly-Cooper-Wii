@@ -1,0 +1,29 @@
+extern "C" {
+ unsigned gx_size(unsigned,unsigned,unsigned);
+ int gx_level(unsigned);
+ unsigned gx_put(const uint8_t*,unsigned,unsigned,unsigned,unsigned)@@local_0@@
+ size_t dataEnd=dataStart;
+ const size_t bytes=pbis->Remaining();
+ size_t need=0;
+ for(const auto& bmp:g_abmp){
+  unsigned w=bmp.bmpWidth,h=bmp.bmpHeight,f=bmp.textureFormat;
+  if(!w||w>1024||!h||h>1024||f>2||bmp.mipCount!=1)
+   throw std::runtime_error("GX: unsupported PCBRX image");
+  unsigned expected=f==0?w*h*4:((w+3)/4)*((h+3)/4)*(f==1?8:16);
+  if(bmp.cbPixels!=expected||bmp.baseOffset>bytes||expected>bytes-bmp.baseOffset)
+   throw std::runtime_error("GX: texture length");
+  unsigned required=gx_size(w,h,f);
+  if(required>24u*1024*1024-need)throw std::runtime_error("GX: texture budget");
+  need+=required;
+ }
+ if(!gx_level(need))throw std::runtime_error("GX: no texture heap");
+ std::vector<uint8_t> scratch;
+ for(auto& bmp:g_abmp){
+  scratch.resize(bmp.cbPixels);
+  if(pbis->GetOffset()!=dataStart+bmp.baseOffset)pbis->Seek(dataStart+bmp.baseOffset);
+  pbis->ReadBytes(scratch.data(),scratch.size());
+  dataEnd=std::max(dataEnd,pbis->GetOffset());
+  bmp.glDiffuseMap=gx_put(scratch.data(),bmp.bmpWidth,bmp.bmpHeight,bmp.textureFormat,bmp.textureFlags);
+  if(!bmp.glDiffuseMap)throw std::runtime_error("GX: upload failure");
+ }
+

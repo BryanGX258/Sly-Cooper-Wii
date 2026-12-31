@@ -1,0 +1,60 @@
+"""Materializa datos originales PAL en castellano para la rama de ProjectCane."""
+import argparse, concurrent.futures, json, os, pathlib, subprocess, sys, hashlib, struct, shutil, wave
+from pathlib import Path
+HERE=Path(__file__).resolve().parent
+SLY=HERE.parent.parent
+NATIVE=SLY/'src'/'File Extractor GUI'/'NativeTools'
+ZIG=Path(os.environ['ZIG']).resolve()
+OUT=HERE/'pal-es'
+ISO=Path(os.environ['SLY_ISO']).resolve()
+BUILD=HERE/'build'
+PAL=BUILD/'extract.exe'
+BRX=BUILD/'rebuild.exe'
+def modify(path,substitutions,out):
+    code=path.read_text('utf-8-sig')
+    for key,value in substitutions:
+        if code.count(key)!=(2 if path.name=='main.cpp' else 1):raise ValueError(f'Código de referencia distinto. Revisar {path.name} / {key}')
+        code=code.replace(key,value)
+    out.write_text(code,encoding='utf8')
+def build(native,zig):
+    src=native/'PalExtractor'
+    modify(src/'PalIsoExtractor.cpp',[
+        ('file_(path, std::ios::binary | std::ios::ate)', 'file_(_wfopen(path.c_str(), L"rb"))'),
+        ('const auto end = file_.tellg();', 'if (_fseeki64(file_,0,SEEK_END)) throw std::runtime_error("ISO size"); const auto end = _ftelli64(file_);'),
+        ('@@local_3@@', 'if (_fseeki64(file_,at,SEEK_SET)) throw std::runtime_error("ISO seek");'),
+        ('@@local_2@@', 'if (fread(output,1,size,file_)!=size)'),
+        ('mutable std::ifstream file_;', 'FILE *file_;\npublic:\n ~IsoReader(){if(file_) fclose(file_);}\nprivate:'),
+        ('const auto audioDirectory = languageIndex < languageNames.size() ?', 'if(languageIndex < languageNames.size() && languageNames[languageIndex]!="Spanish") continue;\n            const auto audioDirectory = languageIndex < languageNames.size() ?')
+    ],BUILD/'PalIsoExtractor.cpp')
+    modify(src/'main.cpp',[
+        ('@@local_1@@', 'cane::pal::PalIsoExtractor{}.Extract@@local_0@@, cane::pal::PalLanguageSlot::Spanish);')
+    ],BUILD/'main.cpp')
+    env=os.environ.copy()
+    env.update(ZIG_GLOBAL_CACHE_DIR=str(BUILD/'cache'),ZIG_LOCAL_CACHE_DIR=str(BUILD/'local'))
+    for name,exe in [('PalExtractor',PAL),('BrxRebuilder',BRX)]:
+        folder=native/name
+        files=[BUILD/x.name if name=='PalExtractor' and x.name in ['PalIsoExtractor.cpp','main.cpp'] else x for x in folder.glob('*.cpp')]
+        print('Compilando',name,flush=True)
+        subprocess.run([zig,'c++','-std=c++20','-O2','-municode','-I',folder,*files,'-o',exe],env=env,cwd=BUILD,check=True)
+def unpack(iso):
+    if any(OUT.rglob('*.brx')):raise FileExistsError(f'Ya hay datos en {OUT}. Usa --rebuild para procesarlos.')
+    OUT.mkdir(exist_ok=True)
+    print('Leyendo',iso,flush=True)
+    with (BUILD/'extract.log').open('wb') as log:
+        subprocess.run([PAL,'extract',iso,OUT],cwd=HERE,check=True,stdout=log)
+def rebuild():
+    entries=sorted(p for p in OUT.glob('Worlds/**/Spanish/*.brx') if not p.name.endswith('_Rebuilt.brx'))
+    if len(entries)!=46: raise ValueError(f'Se encontraron {len(entries)} mundos en lugar de 46')
+    def run(p):
+        with (BUILD/(p.stem+'.log')).open('wb') as log:
+            subprocess.run([BRX,p,'pal',OUT/'.pal-level-identities.txt'],cwd=HERE,stdout=log,check=True)
+        print('Listo:',p.stem,flush=True)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:list(pool.map(run,entries))
+if __name__=='__main__':
+    BUILD.mkdir(exist_ok=True)
+    if '--rebuild' not in sys.argv:
+        if '--unpack' not in sys.argv: build(NATIVE,ZIG)
+        unpack(ISO)
+    rebuild()
+
+
