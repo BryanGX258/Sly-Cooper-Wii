@@ -1,0 +1,97 @@
+void DrawDysh(RPL* r){
+ using namespace gxdraw;
+ auto d=r->pdysh;if(!d||!d->pshadowGen||d->shadowLayer<0)return;
+ if(dyn>=8){d->shadowTex=0;return;}
+ // Collapse each silhouette into an I8 texture, including the original skin matrices.
+ static unsigned char mask[128*128];memset(mask,0,sizeof mask);
+ auto m=d->pshadowGen->matWorldToUv*r->ro.model;
+ static std::vector<vec3> uv;
+ for(auto& g:d->globset.aglob)for(auto& s:g.asubglob){
+  uv.resize(s.vertices.size());
+  for(unsigned i=0;i<uv.size();++i){
+   const auto& v=s.vertices[i];
+   vec3 p=s.cibnd?skin(v.pos,nullptr,v.boneIndices,v.boneWeights,&d->globset):v.pos;
+   vec4 q=m*vec4(p,1);
+   uv[i]=vec3(vec2(q)*(128.f/(fabsf(q.w)>1e-6f?q.w:1e-6f)),v.color.a);
+  }
+  for(auto& tri:s.indices){
+   auto a=uv[tri.v1],b=uv[tri.v2],c=uv[tri.v3];
+   float area=(b.x-a.x)*(c.y-a.y)-(c.x-a.x)*(b.y-a.y);
+   if(!std::isfinite(area)||fabsf(area)<1e-6f)continue;
+   vec2 lo=glm::clamp(vec2(glm::min(a,glm::min(b,c))),vec2(1),vec2(126));
+   vec2 hi=glm::clamp(vec2(glm::max(a,glm::max(b,c))),vec2(1),vec2(126));
+   for(int y=int(lo.y);y<=int(hi.y);++y)for(int x=int(lo.x);x<=int(hi.x);++x){
+    float dx=x+.5f-a.x,dy=y+.5f-a.y;
+    float u=(dx*(c.y-a.y)-dy*(c.x-a.x))/area,v=((b.x-a.x)*dy-(b.y-a.y)*dx)/area;
+    if(u>=0&&v>=0&&u+v<=1)mask[y*128+x]=(unsigned char)byteval(a.z+u*(b.z-a.z)+v*(c.z-a.z));
+   }
+  }
+ }
+ d->shadowTex=cane_shadow(dyn++,mask);
+}
+void DrawCelBorder(RPLCEL* r){
+ using namespace gxdraw;
+ if(!r->pglob||!g_pcm)return;
+ auto& g=*r->pglob;auto set=r->palo?&r->palo->globset:nullptr;
+ auto col=r->rocel.celRgba;col.a*=r->rocel.uAlphaCelBorder;
+ if(col.a<=0)return;
+ unsigned rgba=pack(col);
+ pts.clear();
+ for(size_t i=0;i+3<g.edgePoints.size();i+=4){
+  vec3 w[4];vec2 screen[4];bool back=false;
+  for(unsigned j=0;j<4;j++){
+   const auto& e=g.edgePoints[i+j];
+   vec3 x=pose(vec3(e.position),nullptr,set,g,i+j);
+   x=skin(x,nullptr,e.boneIndices,e.boneWeights,set);
+   w[j]=vec3(r->rocel.model*vec4(x,1));
+   vec4 q=g_pcm->matWorldToClip*vec4(w[j],1);
+   if(q.w<=0){back=true;break;}
+   screen[j]=vec2(q)/q.w;
+  }
+  if(back)continue;
+  auto cross=[](vec2 x,vec2 y){return x.x*y.y-x.y*y.x;};
+  vec2 d=screen[1]-screen[0];
+  if(cross(d,screen[2]-screen[1])*cross(screen[3]-screen[1],d)>0)continue;
+  for(int j=0;j<2;j++)pts.push_back({w[j],{},rgba,0});
+ }
+ if(pts.empty())return;
+ camera();cane_pass(0,0,0,1,0,1,0,0,0);
+ cane_batch(pts.data(),nullptr,pts.size(),1);cane_restore();
+}
+void DrawSw(SW* psw,CM* pcm){
+ using namespace gxdraw;
+ SortRenderRpl();PrepareSwLights(psw,pcm);begin_bake();
+ auto pass=[](auto& q,int& count,int bm,int zm,int depth,int cut=0){
+  blend=bm;zWrite=zm;zTest=depth;cutoff=cut;
+  for(int i=0;i<count;++i){auto& r=q[i];if(r.PFNDRAWRPL)r.PFNDRAWRPL(&r);}
+  count=0;
+ };
+ auto edge=[](auto& q,int& n){for(int i=0;i<n;i++)DrawCelBorder(&q[i]);n=0;};
+ dyn=0;
+ pass(g_dynamicTexturePrpl,g_dynamicTextureCount,0,0,0);
+ BindSwShadowTextures(psw);PrepareSwShadows(psw,pcm);
+ pass(g_backGroundPrpl,g_backGroundCount,0,0,0);
+ pass(g_backGroundBlendPrpl,g_backGroundBlendCount,1,0,0);
+ pass(g_blotContextPrpl,g_blotContextCount,1,1,1);
+ pass(g_opaquePrpl,g_opaqueCount,0,1,1);
+ pass(g_cutOutBlendAddPrpl,g_cutOutBlendAddCount,2,0,1);
+ pass(g_cutOutPrpl,g_cutOutCount,1,1,1);
+ edge(g_celBorderPrpl,g_celBorderCount);
+ pass(g_projVolumePrpl,g_projVolumeCount,2,0,1);
+ pass(g_opaqueAfterProjVolumePrpl,g_opaqueAfterProjVolumeCount,0,1,1);
+ pass(g_cutOutAfterProjVolumeAddPrpl,g_cutOutAfterProjVolumeAddCount,2,0,1);
+ pass(g_cutOutAfterProjVolumePrpl,g_cutOutAfterProjVolumeCount,1,1,1);
+ edge(g_celBorderAfterProjVolumePrpl,g_celBorderAfterProjVolumeCount);
+ pass(g_murkClearPrpl,g_murkClearCount,1,1,1);
+ pass(g_murkOpaquePrpl,g_murkOpaqueCount,0,1,1,26);
+ pass(g_murkFillPrpl,g_murkFillCount,1,0,1);
+ pass(g_translucentAddPrpl,g_translucentAddCount,2,0,1);
+ pass(g_translucentPrpl,g_translucentCount,1,0,1);
+ edge(g_translucentCelBorderPrpl,g_translucentCelBorderCount);
+ if(g_blipCount){PrepareBlipGroups();pass(g_blipPrpl,g_blipCount,1,0,1);}
+ pass(g_foreGroundPrpl,g_foreGroundCount,1,0,0);
+ pass(g_worldMapPrpl,g_worldMapCount,1,1,1);
+ pass(g_maxPrpl,g_maxCount,1,0,0);
+ g_cFrameGlobs=g_cFrameCelGlobs=0;
+}
+

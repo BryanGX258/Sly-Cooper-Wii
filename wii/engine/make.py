@@ -21,8 +21,11 @@ def write(path,buf):
  p.parent.mkdir(exist_ok=True,parents=True)
  p.write_bytes(buf)
 from adapt import amend,shaders
-import audio_port,video,native,gui,window,saving,mesh
+import geometry_memory,bsp_port,fields,audio_port,video,native,gui,window,saving,mesh,world,hud,renderer,boot
 def prepare():
+ renderer.setup(write)
+ world.setup(write)
+ hud.setup(write)
  mesh.setup(write)
  gui.setup(write)
  audio_port.setup(write)
@@ -36,7 +39,7 @@ def prepare():
    buf=re.sub(b'    std::vector<char> path\\(4096\\);.*?return fs::current_path\\(\\);',b'    return fs::path("sd:/apps/sly1");\n#endif',buf,flags=re.S)
   buf=mesh.apply(s.name,saving.apply(s.name,gui.apply(s.name,buf)))
   prepared=audio_port.wavadapt(buf.decode('utf-8-sig')).encode() if s.name=='sound.cpp' else native.main(buf) if s.name=='main.cpp' else video.patch(buf) if s.name=='fmv.cpp' else amend(s.name,buf)
-  write(dest,window.apply(s.name,prepared))
+  write(dest,geometry_memory.apply(s.name,fields.apply(s.name,bsp_port.apply(s.name,boot.apply(s.name,renderer.apply(s.name,world.apply(s.name,hud.apply(s.name,window.apply(s.name,prepared)))))))))
  heads=['platform/platform.h']+['Sly1-Release/'+name+'.h' for name in 'sw save freeze act wr shadow fader splicemap gc'.split()]
  write('pch.h',(''.join('#include "'+h+'"\n' for h in heads)).encode())
 def use(args,log):
@@ -48,14 +51,17 @@ def build(name):
  target='objects/'+name+'.o'
  args=['-include','pch.h'] if name!='alo' else ['-DALO_IMPLEMENTATION']
  paths={'mixer':Path('platform/mixer.cpp'),'ps2input':root/'ps2wii/wii-input/src/input.cpp'}
- paths['gx']=here/'gx.c'
+ paths.update({i:here/(i+'.c') for i in ['gx','raster','hud','arena']})
+ paths['alloc']=here/'alloc.cpp'
  paths['mesh']=here/'mesh.c'
  paths['gui']=here/'gui.c'
  paths.update(video.extra)
  paths.update(native.files)
- if name in paths:args=['-x','c'] if name in ('gx','gui','mesh') else []
+ if name in paths:args=['-x','c'] if name in ('gx','gui','mesh','arena','hud','raster') else []
  if name in native.files:args=native.inc
+ if name=='wii_host' and os.environ.get('SLY_PROFILER'):args=args+['-DSLY_PROFILER']
  if name in video.extra:args=video.inc+(['-x','c','-O3'] if name!='movie' else ['-iquote','.'])
+ if name in ('mixer','render','raster','mesh','light','glob','shadow','hud','gui','alo','math','jt','mark','so','update','tail','act','asega','geom','xp','bsp','cm','solve','step','cptn','sma','wr','freeze','splat'):args+=['-O3','-fno-math-errno','-fno-trapping-math']
  r=use([*args,'-c',str(paths.get(name,'Sly1-Release/'+name+'.cpp')),'-o',target],name)
  if r.returncode:
   Path(target).unlink(missing_ok=True)
@@ -63,7 +69,7 @@ def build(name):
   return False
  return True
 def all_names():
- return [p.stem for p in game.glob('*.cpp') if p.stem!='spu_reverb_xapo']+['mixer','ps2input','gx','gui','mesh']+list(video.extra)+list(native.files)
+ return [p.stem for p in game.glob('*.cpp') if p.stem!='spu_reverb_xapo']+['mixer','ps2input','gx','gui','mesh','raster','hud','arena','alloc']+list(video.extra)+list(native.files)
 def main():
  args=sys.argv[1:]
  prepare()

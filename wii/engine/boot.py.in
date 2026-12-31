@@ -1,0 +1,143 @@
+"""Single-language PAL input, development-only trace and clean display error path."""
+import re,os
+def apply(name,buf):
+ if name not in ('content.cpp','transition.cpp','main.cpp','sw.cpp','ui.cpp','wipe.cpp','xform.cpp','fmv.cpp','shd.cpp','sound.cpp','render.cpp','update.cpp'):return buf
+ s=buf.decode('utf-8-sig').replace('\r\n','\n')
+ if name=='content.cpp':
+  a=s.index('bool LoadContentLocalization(const std::filesystem::path& levelPath)')
+  b=s.index('\n}',a)
+  sub=s[a:b]
+  sub=re.sub(r'(input.read\(reinterpret_cast<char\*>\(&(\w+)\), sizeof\(\2\)\);)',r'\1\n    \2=__builtin_bswap32(\2);',sub)
+  s=s[:a]+sub+s[b:]
+ if name=='transition.cpp':
+  s=s.replace('@@local_7@@','ConfigureContentLanguages(1u << unsigned(CONTENT_LANGUAGE::Spanish),CONTENT_LANGUAGE::Spanish);')
+ if name=='xform.cpp':
+  s=s.replace('CID_WARP, nullptr, 256, reinterpret_cast<LO**>(apwarp)','CID_WARP, nullptr, 64, reinterpret_cast<LO**>(apwarp)')
+ if name=='sound.cpp':
+  for key,body in [('FindEffectBank(int ibnk,',''' if(ibnk<0||ibnk>=int(kEffectBankNames.size()))return {};
+ std::filesystem::path base="Worlds/Sound Banks";
+ if(fileName&&*fileName){auto p=base/std::filesystem::path(fileName).filename();std::error_code ec;
+ if(std::filesystem::is_regular_file(p,ec))return p;}
+ return base/kEffectBankNames[ibnk];'''),('FindMusicBank(MUSID musid,',''' std::filesystem::path base="Worlds/Music";
+ if(fileName&&*fileName){auto p=base/std::filesystem::path(fileName).filename();std::error_code ec;
+ if(std::filesystem::is_regular_file(p,ec))return p;}
+ char tmp[40];snprintf(tmp,sizeof tmp,"MUSID_%02X.mus",unsigned(musid));return base/tmp;''')]:
+   a=s.index('{',s.index('std::filesystem::path '+key))
+   b=s.index(chr(10)+'}',a)
+   s=s[:a+1]+chr(10)+body+s[b:]
+  s=s.replace('@@local_6@@','''input.seekg(0,std::ios::end);
+ const auto len=input.tellg();input.seekg(0);
+ std::vector<uint8_t> bytes(len>0?size_t(len):0);
+ if(!bytes.empty()&&!input.read((char*)bytes.data(),bytes.size()))bytes.clear();''')
+ if name=='main.cpp' and os.environ.get('SLY_READPAD'):
+  s=s.replace('    cane_flip(rgbaSky.r','''    static int qaButtons[3];static unsigned n=0;
+    if(g_joy.IsHeld(BTN_START))qaButtons[0]++;
+    if(g_joy.IsHeld(BTN_CROSS))qaButtons[1]++;
+    if(g_joy.IsHeld(BTN_SQUARE))qaButtons[2]++;
+    char status[128];snprintf(status,sizeof status,"Input %u GC %d id %d START %d A %d X %d ui %d",++n,int(g_joy.gamepadConnected),int(g_joy.joystickId),qaButtons[0],qaButtons[1],qaButtons[2],int(g_ui.uis));wii_status(status);
+    cane_flip(rgbaSky.r''')
+ if name=='main.cpp' and os.environ.get('SLY_AUTOPAD'):
+  s=s.replace('g_joy.Update(nullptr);','''g_joy.Update(nullptr);
+    if(g_ui.uis!=UIS_Splash){
+     static unsigned qa=0,attract=0;
+     g_joy.gamepadConnected=true;g_joy.joys=JOYS_Ready;
+     if(g_ui.uis==UIS_Attract&&++attract==70)g_joy.current[BTN_START]=true;
+     if(attract>=70&&g_ui.uis!=UIS_Attract){
+       ++qa;
+       if(qa==39||qa==40||qa==41||qa==42)g_joy.current[BTN_CROSS]=true;
+       if(qa>=84&&qa<90)g_joy.current[BTN_SQUARE]=true;
+       if(qa==124||qa==202)g_joy.current[BTN_START]=true;
+       if(qa>=248&&qa<283){g_joy.y=0.85f;g_joy.uDeflect=0.85f;}
+       if(qa>=264&&qa<276)g_joy.current[BTN_CROSS]=true;
+     }
+    }''')
+  if os.environ.get('SLY_AUTOPAD')=='stats':
+   s='#include "jt.h"\n#include "asega.h"\\n'.replace('\\n',chr(10))+s
+   s=s.replace('    cane_flip(rgbaSky.r','''    if(g_psw&&g_ui.uis!=UIS_Splash){
+     char tmp[180];char* p=tmp;
+     p+=snprintf(p,sizeof tmp,"f%d ui%d warp%d dt%.3f hand%d t%.3f xyz%.0f %.0f %.0f",g_cframe,int(g_ui.uis),int(g_transition.m_oidWarp),g_clock.dt,g_psw->cHandsOff,g_clock.t,g_pcm->pos.x,g_pcm->pos.y,g_pcm->pos.z);
+     *p++=10;
+     if(auto po=PpoCur()){auto v=po->xf.posWorld;p+=sprintf(p,"P %d %.0f %.0f %.0f act%d fro%d grf%x",int(po->oid),v.x,v.y,v.z,int(po->fActive),int(po->fFrozen),unsigned(g_grfusr));*p++=10;}
+     for(auto& a:g_psw->asegaOwners)if(a&&a->paseg&&p<tmp+125&&(a->fHandsOff||a->paseg->tMax>5)){
+       p+=sprintf(p,"a%d %.2f/%.2f sp%.2f i%d ",int(a->paseg->oid),a->tLocal,a->paseg->tMax,a->svtLocal,a->ieaCur);
+     }
+     *p=0;wii_status(tmp);
+    }
+    cane_flip(rgbaSky.r''')
+ if name=='main.cpp' and os.environ.get('SLY_AUTOPAD')=='stats':
+  s='extern "C" void cane_mark(const char*);'+chr(10)+s
+  s=s.replace('g_transition.Execute(file);','g_transition.Execute(file);cane_mark("world ready");')
+  for k in ['UpdateUi(&g_ui);','UpdateGameState(g_clock.dt);','SetupCm(g_pcm);','OpenFrame();','UpdateSw(g_psw, g_clock.dt);','RenderSw(g_psw, g_pcm);','RenderUi(&g_ui);','DrawSw(g_psw, g_pcm);','DrawUi(&g_ui);']:
+   s=s.replace(k,'{if(g_cframe<2)cane_mark("'+k.split('(')[0]+'");'+k+'}')
+ if name=='main.cpp' and os.environ.get('SLY_PROFILER'):
+  s='extern "C" void watchdog_qa();'+chr(10)+s.replace('g_joy.Update(nullptr);','watchdog_qa();g_joy.Update(nullptr);')
+ if name=='update.cpp' and os.environ.get('SLY_PROFILER'):
+  s='extern "C" void cane_mark(const char*);'+chr(10)+s
+  for k in ['UpdateSwObjects(psw, g_clock.dt);','UpdateSwPosWorldPrev(psw);','SolveSw(psw, g_clock.dt, 1);','SolveSw(psw, g_clock.dt, 6);','UpdateCmLast(g_pcm, 1, g_clock.dt);','UpdateSounds();','UpdateSwHud(psw);','UpdateSwBusyList(psw);','ppo->pvtpo->pfnUpdatePoActive(ppo, pjoy, dt);']:
+   s=s.replace(k,'{if(g_cframe<2&&g_ui.uis!=UIS_Splash)cane_mark("'+k+'");'+k+'}')
+ if name=='render.cpp' and os.environ.get('SLY_PROFILER'):
+  s='extern "C" void cane_mark(const char*);'+chr(10)+s
+  k='@@local_5@@'
+  s=s.replace(k,'''if(g_cframe<1&&g_ui.uis!=UIS_Splash){
+   static unsigned i;char t[100];if((i++%12)==0||currentObject->oid==5){snprintf(t,sizeof t,"render %u oid %d cid %d",i,int(currentObject->oid),int(currentObject->pvtalo->cid));cane_mark(t);}}
+  '''+k)
+ if not os.environ.get('SLY_TRACE'):return s.encode()
+ def mark(key,label,n=1):
+  nonlocal s
+  if key in s:s=s.replace(key,'{cane_mark("'+label+'");'+key+'}',n)
+ if name=='sw.cpp':
+  for k in ['g_gc.Startup();','LoadShadersFromBrx(pbis);','LoadSwObjectsFromBrx(psw, nullptr, pbis);','LoadTexturesFromBrx(pbis);','@@local_4@@','CreateSwPrizes(psw);','PostUiLoad(&g_ui);']:
+   mark(k,k.split('(')[0])
+ elif name=='main.cpp':
+  mark('g_transition.Execute(file);','transition begin')
+  s=s.replace('g_transition.Execute(file);}', 'g_transition.Execute(file);cane_mark("transition complete");}')
+  s=s.replace('g_joy.Update(nullptr);','''unsigned tt[9]{};
+    auto t=[&](int i){asm volatile("mftb %0":"=r"(tt[i])::"memory");};
+    t(0);g_joy.Update(nullptr);t(1);
+    if(g_ui.uis!=UIS_Splash){
+     static int i=0;
+     ++i;g_joy.gamepadConnected=true;g_joy.joys=JOYS_Ready;
+     if(g_ui.uis==UIS_Attract&&i%42==20)g_joy.current[BTN_START]=true;
+     if(g_ui.uis==UIS_Playing&&i%60>25){g_joy.y=0.86f;g_joy.uDeflect=0.86f;g_joy.current[BTN_CROSS]=(i%60<34);}
+    }''')
+  for i,k in enumerate(['UpdateUi(&g_ui);','OpenFrame();','UpdateSw(g_psw, g_clock.dt);','RenderSw(g_psw, g_pcm);','RenderUi(&g_ui);','DrawSw(g_psw, g_pcm);','DrawUi(&g_ui);'],2):
+   s=s.replace(k,'{'+k+'t('+str(i)+');}')
+  s=s.replace('wii_status(tmp);','''if(g_ui.uis!=UIS_Splash){
+       char* p=tmp+strlen(tmp); *p++=10;
+       for(int i=1;i<9;i++)p+=sprintf(p,"%u ",(tt[i]-tt[i-1])/60750);
+       extern unsigned *wiistats(); auto v=wiistats();p=tmp; p+=sprintf(p,"%d frame %d state %d",g_cframe,int(g_ui.uis),int(g_saveData.state));*p++=10;for(int i=0;i<12;i++)p+=sprintf(p,"%u ",i>9?v[i]/60750:v[i]);*p++=10;for(int i=1;i<9;i++)p+=sprintf(p,"%u ",(tt[i]-tt[i-1])/60750);
+    }wii_status(tmp);''')
+  s=s.replace('namespace {','extern unsigned gxprof[]; namespace { unsigned *wiistats(){return gxprof;}',1)
+  mark('ExecutePendingCutscenes();','cutscene',2)
+ elif name=='transition.cpp':
+  for k in ['DeleteWorld(g_psw);','g_psw->pvtlo->pfnLoadLoFromBrx(g_psw, &bis);','ResetCm(g_pcm, 1);','UpdateSounds();','TeleportSwPlayer(g_psw, m_oidWarp, m_oidWarpContext);']:
+   mark(k,k.split('(')[0])
+  s=s.replace('fileNew = LevelPath(*plevelTarget, file).string();','fileNew = LevelPath(*plevelTarget, file).string();cane_mark(fileNew.c_str());')
+ elif name=='ui.cpp':
+  mark('WipeExit(e);','splash -> exit')
+ elif name=='xform.cpp':
+  mark('ActivateWipe(&g_wipe, &trans, pexit->wipek);','activate wipe')
+ elif name=='render.cpp':
+  s=s.replace('namespace gxdraw {','''unsigned gxprof[12];
+static inline unsigned ticks(){unsigned r;asm volatile("mftb %0":"=r"(r)::"memory");return r;}
+namespace gxdraw {''',1)
+  s=s.replace('pts.resize(s.vertices.size());','pts.resize(s.vertices.size());gxprof[7]+=pts.size();gxprof[8]++;if(ambient&&specular)gxprof[9]+=pts.size();unsigned c0=ticks();')
+  s=s.replace('faces=s.indices.data();','gxprof[10]+=ticks()-c0;c0=ticks();faces=s.indices.data();')
+  s=s.replace('shadows(s,r);blend=old;','gxprof[11]+=ticks()-c0;shadows(s,r);blend=old;')
+  s=s.replace('SortRenderRpl();PrepareSwLights(psw,pcm);','memset(gxprof,0,sizeof gxprof);unsigned c0=ticks();SortRenderRpl();PrepareSwLights(psw,pcm);gxprof[5]=activeLights.numStaticLights;gxprof[6]=activeLights.numDynamicLights;')
+  for i,k in enumerate(['pass(g_backGroundPrpl,','pass(g_opaquePrpl,','pass(g_cutOutBlendAddPrpl,','pass(g_translucentAddPrpl,','g_cFrameGlobs=g_cFrameCelGlobs=0;']):
+   s=s.replace(k,'gxprof['+str(i)+']=(ticks()-c0)/60750;c0=ticks();'+k)
+ elif name=='sound.cpp':
+  for k in ['@@local_3@@','@@local_2@@','if (!Parse989SfxBank(*bank))','s_effectBanks[ibnk] = std::move(replacement);']:
+   s=s.replace(k,'cane_mark("'+k.split('(')[0].split(' ')[-1]+'");'+k,1)
+  s=s.replace('if (!Parse989SfxBank(*bank))','cane_mark("parsing bank");if (!Parse989SfxBank(*bank))')
+  s=s.replace('@@local_1@@','cane_mark(path.string().c_str());@@local_0@@')
+ elif name=='shd.cpp':
+  s=s.replace(' if(!gx_level(need))',''' char note[100];extern unsigned wii_mem2_used();
+ snprintf(note,100,"textures %u mem2 used %u",unsigned(need),wii_mem2_used());cane_mark(note);
+ if(!gx_level(need))'''.replace('extern unsigned wii_mem2_used();',''))
+  s='extern "C" unsigned wii_mem2_used();\\n'.replace('\\n',chr(10))+s
+  s=s.replace('scratch.resize(bmp.cbPixels);','if(!((&bmp-g_abmp.data())%100)){snprintf(note,100,"texture %d of %u MEM2 %u",int(&bmp-g_abmp.data()),unsigned(g_abmp.size()),wii_mem2_used());cane_mark(note);}scratch.resize(bmp.cbPixels);')
+  mark('pbis->Seek(dataEnd);','textures ready')
+ return ('extern "C" void cane_mark(const char*);\n'+s).encode()
+

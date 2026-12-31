@@ -1,0 +1,240 @@
+"""Replace GL ownership and uploads in the world loader with CPU data consumed by GX.
+
+Apply after mesh.py and adapt.py. Existing gameplay and BRX read order stay intact.
+"""
+import re
+from textwrap import dedent
+
+FILES = ('alo.cpp','geom.cpp','glob.cpp','light.cpp','so.cpp','sw.cpp','wr.cpp','shadow.cpp')
+
+def setup(write):
+    write('Sly1-Release/wii_world.h', b'''#pragma once
+#include "light.h"
+#include "shadow.h"
+extern LIGHTBLK wiiTvLights[2];
+extern std::vector<unsigned> wiiShadowTextures;
+''')
+
+def apply(filename,buf):
+    if filename not in FILES: return buf
+    s=buf.decode('utf-8-sig').replace('\r\n','\n')
+    def span(start,end,body='',after=''):
+        nonlocal s
+        i=s.index(start,s.index(after))
+        j=s.index(end,i+len(start))
+        s=s[:i]+body+s[j:]
+    def repl(before,after):
+        nonlocal s
+        if before not in s: raise ValueError((filename,before))
+        s=s.replace(before,after)
+
+    if filename=='alo.cpp':
+        span('\tif (globset.boneMatrixSSBO != 0','\n}', '\t// GX reads each actor\'s boneMatrices after constraints resolve.')
+        span('\tstd::unordered_set<GLuint> deletedBuffers;', '\nint GetAloSize()', '''    auto& set = palo->globset;
+    DeleteGlobsetPoseWeightBuffer(&set);
+    // No driver objects survive a world. Release the large CPU geometry
+    // allocations here, leaving object and joint links alive for deletion.
+    decltype(set.boneMatrices){}.swap(set.boneMatrices);
+    for (auto& glob : set.aglob)
+    {
+        for (auto& sub : glob.asubglob)
+        {
+            decltype(sub.vertices){}.swap(sub.vertices);
+            decltype(sub.indices){}.swap(sub.indices);
+        }
+        decltype(glob.edgePoints){}.swap(glob.edgePoints);
+        decltype(glob.edgePoseDpos){}.swap(glob.edgePoseDpos);
+        decltype(glob.poseDpos){}.swap(glob.poseDpos);
+        decltype(glob.poseDnormal){}.swap(glob.poseDnormal);
+        glob.poseCount = glob.poseVertexCount = glob.edgeCount = 0;
+    }
+}
+''')
+    elif filename=='geom.cpp':
+        span('\t// Collision GPU buffers','\n}', '\t// Keep collision vertices and edge pairs in the original CPU arrays.')
+        span('\tif (g_fDeveloperDebugMode)','\n}', '\tpgeomDst->VAO = pgeomDst->VBO = pgeomDst->EBO = 0;',after='void CloneGeom(')
+    elif filename=='so.cpp':
+        span('void DeleteSwCollision()', 'void DeallocateSoVector()', '''void DeleteSoGeom(SO* pso)
+{
+    // World destruction frees debug edge pairs before destroying the SO.
+    // The physics vectors, including surface-edge links, remain owned by SO.
+    for (auto* geometry : {&pso->geomLocal, &pso->geomCameraLocal})
+        decltype(geometry->indices){}.swap(geometry->indices);
+}
+
+void DeleteSwCollision()
+{
+    for (auto* so : allSWSoObjs)
+        if (so) DeleteSoGeom(so);
+}
+
+''')
+    elif filename=='glob.cpp':
+        span('#include <unordered_map>', 'static std::shared_ptr<SAA>', '''#include <unordered_set>
+namespace {
+    std::unordered_set<GLOBSET*> dirtyWiiPoses;
+}
+
+''')
+        repl('instanceIndex = pbis->S16Read();','''instanceIndex = pbis->S16Read();
+            if (instanceIndex < 0 || instanceIndex >= i)
+                throw std::runtime_error("PCBRX invalid glob instance");''')
+        span('                // 1) Count totals','                SetGlobDraw(&pglobset->aglob[i]);','''                // GX draws each SUBGLOB from the original typed arrays. Keep
+                // offsets in the parent vertex domain for pose/warp lookups.
+                unsigned vertices = 0, indices = 0;
+                for (auto& sub : glob.asubglob)
+                {
+                    sub.baseVertex = vertices;
+                    sub.firstIndex = indices;
+                    sub.indexCount = sub.indices.size() * 3;
+                    vertices += sub.vertices.size();
+                    indices += sub.indexCount;
+                }
+                glob.poseVertexCount = vertices;
+                const size_t deltas = size_t(vertices) * glob.poseCount;
+                if (glob.poseDpos.size() != deltas || glob.poseDnormal.size() != deltas)
+                    throw std::runtime_error("PCBRX invalid vertex pose count");
+                @@local_6@@
+                    glob.pwarpGlob = std::make_shared<WRBGLOB_GL>();
+                    auto& warp = *glob.pwarpGlob;
+                    warp.vertexCount = vertices;
+                    warp.basePos.reserve(vertices);
+                    for (const auto& sub : glob.asubglob)
+                        for (const auto& vertex : sub.vertices)
+                            warp.basePos.emplace_back(vertex.pos,1.f);
+                }
+                if (glob.fThreeWay && !glob.fDynamic && !glob.pwarpGlob)
+                    glob.trlk = TRLK_Relight;
+
+''')
+        span('glob.edgePoints = mergedEdgePoints;', '                numRoCel++;','''glob.edgePoints = std::move(mergedEdgePoints);
+                glob.edgePoseDpos = std::move(mergedEdgePoseDpos);
+''')
+        repl('inst.poseCount = base.poseCount;','''inst.poseDpos = base.poseDpos;
+            inst.poseDnormal = base.poseDnormal;
+            inst.poseCount = base.poseCount;''')
+        span('    // From here on the GL buffers', '    BuildGlobsetSaaArray(pglobset);',
+             '    // The draw queue keeps the CPU vertex, index and pose streams live.\n')
+        repl('''        @@local_5@@''','')
+        span('        // poseVertexCount is the vertex count of the VBO','\n    }','        pglob->trlk = TRLK_Relight;')
+        span('    // Bone transforms are instance state.', '    pglobset->cpsaa = 0;', '''    // Per-instance animation and warp snapshots must not alias the source.
+    dirtyWiiPoses.erase(pglobset);
+
+''')
+        repl('@@local_4@@','''@@local_3@@
+            if (@@local_2@@*glob.pwarpGlob);
+            glob.pwrbg->pwrbgNextWr.reset();''')
+        span('            // poseVertexCount is the vertex count of the shared VBO;', '\n        }',
+             '            glob.trlk = TRLK_Relight;')
+        span('    // Pose weights reach the shaders', 'void UpdateGlobset(GLOBSET*', '''    if (pglobset->cbnd > 0@@local_1@@f));
+}
+
+void MarkGlobsetPoseWeightsDirty(GLOBSET* pglobset)
+{
+    if (pglobset) dirtyWiiPoses.insert(pglobset);
+}
+
+void UploadGlobsetPoseWeights(GLOBSET* pglobset)
+{
+    // The CPU pose pass consumes agPoses in place. Catch any mismatch
+    // before reading a pose delta beyond the matching stream.
+    if (pglobset && dirtyWiiPoses.erase(pglobset) &&
+        pglobset->agPoses.size() != static_cast<size_t>(pglobset->cpose))
+        throw std::runtime_error("PCBRX invalid pose weight count");
+}
+
+void DeleteGlobsetPoseWeightBuffer(GLOBSET* pglobset)
+{
+    dirtyWiiPoses.erase(pglobset);
+}
+
+''')
+    elif filename=='sw.cpp':
+        span('\tauto reportPendingGlErrors =', '\tstd::cout << "\\nLoading World')
+        s=re.sub(r'(?m)^\s*reportPendingGlErrors\("\w+"\);\n','\n',s)
+        span('\tglGlobShader.Use();','\tAllocateLightBlkList();','''    // Camera/fog/LSM values are taken directly from CM and SW on GX.
+    // RPL vectors own the frame records; no duplicate shader streams.
+''',after='void LoadSwFromBrx(')
+        span('\tglCelBorderShader.Use();','\t// Loading a world completes',after='void LoadSwFromBrx(')
+        span('\tif (cmUBO)', '\tFreeBinocGL(&g_binoc);',after='void DeleteWorld(')
+    elif filename=='wr.cpp':
+        span('\tconst GLsizeiptr bytes = (GLsizeiptr)(totalVec4', '\n}', '''    // One CPU stream per glob, flattened matrix-major, shared by all passes.
+    w.state.assign(totalVec4, glm::vec4(0.f));''')
+        span('\t\t// 9) Upload state SSBO','\t\tpwrbg = pwrbg->pwrbgNextWr;','\t\t// The renderer reads the updated state vector directly.\n')
+    elif filename=='light.cpp':
+        repl('static std::vector<LIGHT*> s_lightSlotOwners;', '''LIGHTBLK wiiTvLights[2]{};
+static std::vector<LIGHT*> s_lightSlotOwners;''')
+        repl('plight == nullptr || g_lightSsbo == 0','plight == nullptr || lightBlk.empty()')
+        span('\tconst GLsizeiptr offset = sizeof(LightSSBOHeader)', '\n}')
+        span('\t// Detached lights (notably', '\tlightBlk.resize(numSwLights);', '''    activeLights = {};
+    numSwLights = std::max(0, numSwLights);
+''')
+        span('\t// ------------------------------------------------------------', '\tUpdateTvLightGpu(g_tvLeft.plight, 0);',after='void AllocateLightBlkList()')
+        repl(' || g_tvLightSsbo == 0','')
+        span('\tglBindBuffer(GL_SHADER_STORAGE_BUFFER, g_tvLightSsbo);','\n}', '\twiiTvLights[iTvLight] = blk;')
+        span('\tglDeleteBuffers(1, &g_lightSsbo);','\n}', '''    wiiTvLights[0] = {};
+    wiiTvLights[1] = {};
+    activeLights = {};''')
+        s=re.sub(r'(?m)^[ \t]*(?:GLsizeiptr headerSize =|gl(?:BindBuffer|BufferSubData)\().*?;\n','',s)
+    elif filename=='shadow.cpp':
+        span('namespace\n{','\tbool HasFiniteProjection(','''// Stable per-world slot -> 1-based GX texture handle. No GL texture-array
+// layer limit: a material only binds the selected shadow maps for its draw.
+std::vector<unsigned> wiiShadowTextures;
+namespace
+{
+''')
+        repl('const TEX& tex = pshadow->pshd->atex[0];','''if (pshadow->pshd->atex.empty()) {
+            pshadow->glTexture = 0;
+            return;
+        }
+        const TEX& tex = pshadow->pshd->atex[0];''')
+        repl('const BMP* pbmp = tex.abmp[0];','const BMP* pbmp = tex.abmp.empty() ? nullptr : tex.abmp[0];')
+        span('\tGLint hardwareLayers = 0;', 'void PrepareSwShadows(', '''    shadowBlk.reserve(requestedLayers);
+    wiiShadowTextures.assign(requestedLayers,0);
+    for (SHADOW* sh=psw->dlShadow.pshadowFirst; sh; sh=sh->dle.pshadowNext)
+    {
+        int slot = static_cast<int>(shadowBlk.size());
+        sh->ssboIndex = sh->textureSlot = sh->rsh.textureSlot = slot;
+        if (sh->pdysh)
+        {
+            sh->pdysh->shadowLayer = slot;
+            sh->pdysh->shadowTex = 0;
+        }
+        if (sh->pshd) RebuildShadow(sh);
+        wiiShadowTextures[slot] = sh->glTexture;
+        shadowBlk.push_back(sh->rsh);
+    }
+}
+
+''')
+        span('\tconst GLsizeiptr headerSize = sizeof(SHADOWSSBOHEADER);', '\tfor (SHADOW* pshadow =',after='void PrepareSwShadows(')
+        repl('@@local_0@@','''if (!pshadow->pshd || pshadow->ssboIndex < 0 || pshadow->textureSlot < 0 ||
+            size_t(pshadow->ssboIndex) >= shadowBlk.size() ||
+            size_t(pshadow->textureSlot) >= wiiShadowTextures.size())''')
+        span('\t\t// Never expose an unbound sampler','\t\tACTIVESHADOWTEST& test', '''        if (pshadow->glTexture == 0)
+            continue;
+        shadowBlk[pshadow->ssboIndex] = pshadow->rsh;
+        wiiShadowTextures[pshadow->textureSlot] = pshadow->glTexture;
+
+''')
+        span('\t// Update active shadow list','void DeallocateSwShadows()', '''}
+
+void BindSwShadowTextures(SW* psw)
+{
+    // DYSH targets change as actors enter and leave the submitted set.
+    for (SHADOW* sh=psw->dlShadow.pshadowFirst; sh; sh=sh->dle.pshadowNext)
+    {
+        if (sh->textureSlot < 0 || size_t(sh->textureSlot) >= wiiShadowTextures.size()) continue;
+        if (sh->rsh.fDynamic)
+            sh->glTexture = sh->pdysh ? sh->pdysh->shadowTex : 0;
+        wiiShadowTextures[sh->textureSlot] = sh->glTexture;
+    }
+}
+
+''')
+        span('\t// Drop the shared array binding','\tshadowBlk.clear();', '''    std::vector<unsigned>().swap(wiiShadowTextures);
+''')
+    if re.search(r'\bgl[A-Z]\w*\s*\(|\bglstate::|\bgl\w+Shader\.Use\(',s):
+        raise ValueError(filename+' still references desktop GL')
+    return s.encode('utf8')
+

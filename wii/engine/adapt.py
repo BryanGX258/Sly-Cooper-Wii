@@ -57,6 +57,7 @@ def amend(name,buf):
         return version>=17 && version<=19;
     } catch (const std::exception&) { return false; }"""+s[end:]
  elif name=='content.cpp':
+  s=s.replace('\r\n','\n').replace('bool FLocalizedContent()\n{','bool FLocalizedContent()\n{\n    if(s_contentPackage.language == CONTENT_LANGUAGE::Spanish) return true;')
   k='        s_contentPackage.voiceLanguageMask = 0;'
   s=s.replace(k,"""        if (region==CONTENT_REGION::Pal &&
             s_contentPackage.languageMask==LanguageBit(CONTENT_LANGUAGE::Spanish))

@@ -41,10 +41,38 @@ void cane_vi(void){
 }
 int cane_alive(void){return SYS_MainLoop();}
 void cane_sync(void){GX_DrawDone();}
+static char status_line[200];
+void wii_status(const char* s){snprintf(status_line,sizeof(status_line),"%s",s);}
+void cane_mark(const char* label){
+ static unsigned counter;
+ void *dst=MEM_K0_TO_K1(framebuffer[page^=1]);
+ GX_CopyDisp(dst,1);GX_DrawDone();
+ console_init(dst,16,32,608,416,1280);
+ printf("\x1b[4;0H  Wii  %d    %s",++counter,label);fflush(stdout);
+ VIDEO_SetNextFramebuffer(dst);VIDEO_Flush();VIDEO_WaitVSync();VIDEO_WaitVSync();
+}
+#ifdef SLY_PROFILER
+#include "profiler.inc"
+#endif
+void wii_error(const char* s){
+ void *dst=MEM_K0_TO_K1(framebuffer[page^=1]);
+ GX_CopyDisp(dst,1);GX_DrawDone();
+ VIDEO_ClearFrameBuffer(&mode,dst,COLOR_BLACK);
+ console_init(dst,32,24,576,432,1280);
+ VIDEO_SetNextFramebuffer(dst);VIDEO_Flush();VIDEO_WaitVSync();
+ printf("\x1b[2;0HSLY RACCOON  /  ERROR DE CARGA\n\n%s\n",s);
+ fflush(stdout);
+ for(int i=0;i<520&&SYS_MainLoop();i++)VIDEO_WaitVSync();
+}
 void cane_flip(float r,float g,float b){
  void *dst=MEM_K0_TO_K1(framebuffer[page^=1]);
  GX_SetCopyClear((GXColor){r*255,g*255,b*255,255},0xffffff);
  GX_SetColorUpdate(1);GX_SetZMode(1,GX_LEQUAL,1);
  GX_CopyDisp(dst,1);GX_DrawDone();
+ static unsigned count;
+ if(status_line[0]&&((count++%120)<6)){
+  console_init(dst,16,32,608,416,1280);
+  printf("\x1b[19;0H%s",status_line);fflush(stdout);
+ }
  VIDEO_SetNextFramebuffer(dst);VIDEO_Flush();VIDEO_WaitVSync();
 }

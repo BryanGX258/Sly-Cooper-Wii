@@ -1,0 +1,84 @@
+"""Store decoded properties using the size of each destination on PowerPC."""
+import re
+def apply(name,buf):
+ # Store AlwaysBusy in the full 2-bit union member. On big-endian PPC
+ # writing the overlapping 1-bit member would select AlwaysFrozen (2).
+ if name.endswith('.cpp'):buf=buf.replace(b'->fNoFreeze =', b'->freezeMode =')
+ if name=='attract.cpp':
+  return buf.replace(b'const char* localizedLanguage = ContentLocalizedText(5);', b'const char* localizedLanguage = FHasLanguageMenu() ? ContentLocalizedText(5) : nullptr;')
+ if name=='prompt.cpp':
+  return buf.replace(b'Salir al escritorio',b'Salir al lanzador')
+ if name=='button.cpp':
+  # A trigger can refer to a dialog absent from a localized world.
+  k=b'if (asht == IASH_On)\n            TriggerDialog(pdialog);'
+  buf=buf.replace(b'\r\n',b'\n')
+  assert buf.count(k)==1
+  return buf.replace(k,b'if (!pdialog) return;\n        '+k)
+ if name=='lo.cpp':
+  old=b'@@local_8@@'
+  assert buf.count(old)==1
+  # Memory defaults are stored on the CPU as a numeric bit pattern. Encode
+  # their low bytes as PCBRX input. Never change the actual level stream.
+  return buf.replace(old,b'''static_assert(sizeof(peopid->optdat.fDef)==4);
+        uint32_t pattern=__builtin_bswap32(uint32_t(peopid->optdat.fDef));
+        bis.OpenMemory(sizeof pattern,&pattern);''')
+ if name not in ('brx.cpp','spaprops.cpp','hide.cpp','pnt.cpp','spliceobj.cpp'):return buf
+ s=buf.decode('utf-8-sig').replace('\r\n','\n')
+ if name=='spaprops.cpp':
+  s=s.replace('void BuildEopids()', 'unsigned char cane_field_size[1179]{};\nvoid BuildEopids()')
+  def width(m):
+   return m[0]+f' cane_field_size[{m[1]}]=sizeof((({m[2]}*)nullptr)->{m[3]});'
+  s,n=re.subn(r'g_aeopid\[(\d+)\]\.optdat\.ibSetUser = static_cast<std::(?:intptr_t|ptrdiff_t)>\(offsetof\((\w+), ([^;]+?)\)\);',width,s)
+  assert n==648,n
+  for slot in ('ibSet','ibGet'):
+   array='cane_'+slot+'_size'
+   s=s.replace('void BuildEopids()',f'unsigned char {array}[1179]{{}};\nvoid BuildEopids()')
+   s=re.sub(r'g_aeopid\[(\d+)\]\.optdat\.'+slot+r' = static_cast<std::(?:intptr_t|ptrdiff_t)>\(offsetof\((\w+), ([\w.]+)\)\);',lambda m:width(m).replace('cane_field_size',array),s)
+ if name=='spliceobj.cpp':
+  s=s.replace(' + peopid->optdat.ibGet;',''' + peopid->optdat.ibGet;
+        extern unsigned char cane_ibGet_size[1179];
+        auto readInt=[&]()->int32_t{
+          switch(cane_ibGet_size[peopid-g_aeopid]){
+            case 1:return *reinterpret_cast<uint8_t*>(pbField);
+            case 2:return *reinterpret_cast<int16_t*>(pbField);
+            default:return *reinterpret_cast<int32_t*>(pbField);
+          }
+        };''')
+  s=s.replace('ref.SetS32(*reinterpret_cast<int32_t*>(pbField));','ref.SetS32(readInt());').replace('ref.SetBool(*reinterpret_cast<BOOL*>(pbField));','ref.SetBool(readInt()!=0);')
+  s=s.replace(' + peopid->optdat.ibSet;',''' + peopid->optdat.ibSet;
+        extern unsigned char cane_ibSet_size[1179];
+        auto setInt=[&](int32_t n){
+          switch(cane_ibSet_size[peopid-g_aeopid]){
+            case 1:*reinterpret_cast<uint8_t*>(pbField)=n;break;
+            case 2:*reinterpret_cast<int16_t*>(pbField)=n;break;
+            default:*reinterpret_cast<int32_t*>(pbField)=n;break;
+          }
+        };''')
+  s=s.replace('@@local_7@@','setInt(prefValue->RefCoerceS32().m_n!=0);').replace('@@local_6@@','setInt(prefValue->RefCoerceS32().m_n);')
+ if name=='brx.cpp':
+  k='@@local_5@@'
+  s=s.replace(k,k+'''
+        extern unsigned char cane_field_size[1179];
+        const int width=cane_field_size[peopid-g_aeopid];
+        auto store=[&](int v,int fallback){
+            switch(width?width:fallback){
+             case 1:*reinterpret_cast<uint8_t*>(pbField)=uint8_t(v);break;
+             case 2:*reinterpret_cast<int16_t*>(pbField)=int16_t(v);break;
+             default:*reinterpret_cast<int32_t*>(pbField)=v;break;
+            }
+        };''')
+  s=s.replace('@@local_4@@','store(pbis->U8Read(),1);')
+  s=s.replace('@@local_3@@','store(pbis->S16Read(),4);')
+  s=s.replace('@@local_2@@','store(pbis->S32Read(),4);')
+  s=s.replace('@@local_1@@','pbis->ReadBytes(pbField,4);')
+ if name=='hide.cpp':
+  s=s.replace('phshape->ptnHide->tnsOverride = TNS_Out;','if(phshape->ptnHide) phshape->ptnHide->tnsOverride = TNS_Out;')
+  s=s.replace('ptn->tnsOverride = TNS_Out;','if(ptn) ptn->tnsOverride = TNS_Out;')
+ if name=='pnt.cpp' and __import__('os').environ.get('SLY_TRACE'):
+  s='extern "C" void cane_mark(const char*);\n'+s
+  k='@@local_0@@'
+  s=s.replace(k,'''if(uintptr_t(ppnt)<0x80000000u||uintptr_t(ppnt)>=0x94000000u){
+   char msg[80];snprintf(msg,sizeof msg,"PNT %p caller %p",ppnt,__builtin_return_address(0));cane_mark(msg);
+ }'''+k)
+ return s.encode()
+

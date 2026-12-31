@@ -54,6 +54,8 @@
  ],
  "wii/disc/verify_video.py": [],
  "wii/engine/adapt.py": [],
+ "wii/engine/alloc.cpp": [],
+ "wii/engine/arena.c": [],
  "wii/engine/audio_port.py": [
   [
    "wii/engine/upstream/sw_audio_switch.cpp",
@@ -91,10 +93,174 @@
    []
   ]
  ],
+ "wii/engine/audit_gx.py": [],
+ "wii/engine/blip.inc": [],
+ "wii/engine/boot.py": [
+  [
+   "src/Sly1-Release/sound.cpp",
+   198024,
+   198097,
+   "445e4adcc1ba00ed88bc63d42d3b9bd6e907f11d7f0bef0f44c6cae23ea93216",
+   []
+  ],
+  [
+   "src/Sly1-Release/sound.cpp",
+   198024,
+   198097,
+   "445e4adcc1ba00ed88bc63d42d3b9bd6e907f11d7f0bef0f44c6cae23ea93216",
+   []
+  ],
+  [
+   "src/Sly1-Release/sound.cpp",
+   198024,
+   198097,
+   "445e4adcc1ba00ed88bc63d42d3b9bd6e907f11d7f0bef0f44c6cae23ea93216",
+   []
+  ],
+  [
+   "src/Sly1-Release/sound.cpp",
+   197840,
+   197906,
+   "1a4ffe3fdf913b3de8471f3caef315d120769f7644c2e80daa4cf8bacd617d5e",
+   []
+  ],
+  [
+   "src/Sly1-Release/sw.cpp",
+   23116,
+   23172,
+   "cf914ab7f0fbdfaf92419352014aeecb8316a27c301866622bd198973bc7b59b",
+   []
+  ],
+  [
+   "src/Sly1-Release/render.cpp",
+   3317,
+   3391,
+   "5c0cf85b1339e269221a5d092d9f3a89018a1690de7e4963ee8c2af9abc52bc4",
+   []
+  ],
+  [
+   "src/Sly1-Release/safehouse/musmod.cpp",
+   21253,
+   21325,
+   "f4f72938f05a3c8558f0a63a1bdabcfc8c9b72f0797824500c3e505a6d64011c",
+   []
+  ],
+  [
+   "src/Sly1-Release/transition.cpp",
+   23578,
+   23674,
+   "d902e656b6b539b255160bb497b8f6fa14e414600f54cc7a7c687c0d87890659",
+   [
+    [
+     40,
+     69,
+     "\\n                            "
+    ]
+   ]
+  ]
+ ],
+ "wii/engine/bsp_port.py": [],
  "wii/engine/check_save.py": [],
  "wii/engine/console.c": [],
  "wii/engine/diagnose.py": [],
  "wii/engine/display.c": [],
+ "wii/engine/draw.inc": [
+  [
+   "src/Sly1-Release/render.cpp",
+   32116,
+   32166,
+   "2a3b83b75daa1b9e6c81c48618fefa6e7a87c175516014531e900894b20513f0",
+   [
+    [
+     4,
+     6,
+     "\n"
+    ],
+    [
+     32,
+     33,
+     ""
+    ],
+    [
+     39,
+     40,
+     ""
+    ],
+    [
+     46,
+     47,
+     ""
+    ]
+   ]
+  ]
+ ],
+ "wii/engine/fields.py": [
+  [
+   "src/Sly1-Release/pnt.cpp",
+   287,
+   351,
+   "b27d524c20bbdb13ef726a1f24dd828da1016fd892643403293d65e64bf93d0a",
+   []
+  ],
+  [
+   "src/Sly1-Release/brx.cpp",
+   6026,
+   6082,
+   "8867431895c41970601cb19336a504679912e0464724ac15f68550f8ee8ef7ad",
+   []
+  ],
+  [
+   "src/Sly1-Release/brx.cpp",
+   5563,
+   5618,
+   "7cdd6c7f38ef83a7fcd3a2884262b4c1494b896030c9dd4c187dde9006aceae1",
+   []
+  ],
+  [
+   "src/Sly1-Release/brx.cpp",
+   5767,
+   5844,
+   "6be4232391c5de691691bb538c9e9a7f4bed35a32ec87b0e7feaa3515ba5088a",
+   []
+  ],
+  [
+   "src/Sly1-Release/brx.cpp",
+   4620,
+   4674,
+   "caf4c82d5e6ee624a044f546de5c6a08a807f3bef94be1b6e8f8ded3f317835c",
+   []
+  ],
+  [
+   "src/Sly1-Release/brx.cpp",
+   4488,
+   4568,
+   "b79658e640b4781a77198945259d954db58dd1bf00ed5c5db06d5636ebe69c24",
+   []
+  ],
+  [
+   "src/Sly1-Release/spliceobj.cpp",
+   9932,
+   10001,
+   "4e5ce16c5acfa3e806ab3983b2a45b09ebe14b5b0334bd7b3d6109d733d7e0e0",
+   []
+  ],
+  [
+   "src/Sly1-Release/spliceobj.cpp",
+   9090,
+   9161,
+   "5cf818f13156a3c4d7963867ea353ac5aa0286d43dbf590113ed482c595131da",
+   []
+  ],
+  [
+   "src/Sly1-Release/lo.cpp",
+   576,
+   632,
+   "560bf8203b9ebaa7138213ac45aacb33f840ae614f58ba64627d7aa3d0994d8c",
+   []
+  ]
+ ],
+ "wii/engine/fx.inc": [],
+ "wii/engine/geometry_memory.py": [],
  "wii/engine/gui.c": [],
  "wii/engine/gui.h": [],
  "wii/engine/gui.py": [
@@ -123,6 +289,10 @@
   ]
  ],
  "wii/engine/gx.c": [],
+ "wii/engine/hud.c": [],
+ "wii/engine/hud.hpp": [],
+ "wii/engine/hud.py": [],
+ "wii/engine/lighting.inc": [],
  "wii/engine/link.py": [],
  "wii/engine/make.py": [],
  "wii/engine/mesh.c": [],
@@ -596,6 +766,10 @@
    ]
   ]
  ],
+ "wii/engine/profiler.inc": [],
+ "wii/engine/raster.c": [],
+ "wii/engine/raster.hpp": [],
+ "wii/engine/renderer.py": [],
  "wii/engine/saving.py": [
   [
    "src/Sly1-Release/save.cpp",
@@ -690,6 +864,69 @@
      "\\n\\n\\t"
     ]
    ]
+  ]
+ ],
+ "wii/engine/world.py": [
+  [
+   "src/Sly1-Release/shadow.cpp",
+   24096,
+   24151,
+   "0007d9d259d927a6e5748d4cf912b8e1f84c04861d998aaac0ec70a08a460184",
+   []
+  ],
+  [
+   "src/Sly1-Release/glob.cpp",
+   31051,
+   31119,
+   "8b71684f3c25ab381fee620b13f0fcbaeaf175a3a737701697fa895f96da7226",
+   []
+  ],
+  [
+   "src/Sly1-Release/glob.cpp",
+   17941,
+   18027,
+   "960f82a4bfdece277fa37d42e6c98f0e17e977781537ef3f1cfddd6d59eb01ae",
+   [
+    [
+     15,
+     40,
+     "\n                "
+    ]
+   ]
+  ],
+  [
+   "src/Sly1-Release/glob.cpp",
+   27865,
+   27914,
+   "330767dd77eb69afa40c930528ec33e23da79cc49f6130c99e78b2c0ba97c471",
+   []
+  ],
+  [
+   "src/Sly1-Release/glob.cpp",
+   27865,
+   27914,
+   "330767dd77eb69afa40c930528ec33e23da79cc49f6130c99e78b2c0ba97c471",
+   []
+  ],
+  [
+   "src/Sly1-Release/glob.cpp",
+   18528,
+   18604,
+   "487d92e01aa4d7a84ac47dbd488a3724929e20a61f37bfb260ca98c7edd2969d",
+   [
+    [
+     21,
+     46,
+     "\n            "
+    ]
+   ]
+  ],
+  [
+   "src/Sly1-Release/glob.cpp",
+   17858,
+   17915,
+   "b0e165d5032719c071b40694a2df36d9a793e5865ffcf1172f04cd7cff14c9ba",
+   []
   ]
  ],
  "wii/pad/generate.py": [
@@ -993,5 +1230,10 @@
     ]
    ]
   ]
- ]
+ ],
+ "wii/test/mount.cpp": [],
+ "wii/test/mount.py": [],
+ "wii/test/run.ps1": [],
+ "wii/test/save_test.inc": [],
+ "wii/test/sd.py": []
 }

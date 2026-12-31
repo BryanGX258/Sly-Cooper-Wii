@@ -1,0 +1,219 @@
+#include "raster.hpp"
+#include "wii_world.h"
+#include "dysh.h"
+namespace gxdraw {
+static inline float invlength(float d){
+ // Positive inputs only. Two Newton steps refine the PowerPC estimate.
+ double approx;asm("frsqrte %0,%1":"=f"(approx):"f"(double(d)));
+ float x=float(approx);x=x*(1.5f-(0.5f*d*x)*x);return x*(1.5f-(0.5f*d*x)*x);
+}
+static vec3 normal(vec3 v){
+ float d=glm::dot(v,v);return d>1e-8f?v*invlength(d):vec3(0.f);
+}
+static int dyn;
+static vec3 skin(vec3 x,vec3* n,const glm::uvec4& ids,vec4 w,const GLOBSET* set){
+ if(!set||set->boneMatrices.empty()||g_fDisableSkin)return x;
+ mat4 transform(0.f);float amount=0;
+ for(int i=0;i<4;i++)if(w[i]&&ids[i]<set->boneMatrices.size()){
+  transform+=set->boneMatrices[ids[i]]*w[i];amount+=w[i];
+ }
+ if(amount<=0)return x;
+ if(n)*n=normal(glm::mat3(transform)*(*n));
+ return vec3(transform*vec4(x,1.f));
+}
+static vec3 pose(vec3 p,vec3* n,const GLOBSET* set,const GLOB& g,unsigned id){
+ if(!set||g_fDisablePoses||!g.poseCount)return p;
+ auto& displacements=n?g.poseDpos:g.edgePoseDpos;
+ for(unsigned i=0;i<(unsigned)g.poseCount&&i<set->agPoses.size();i++){
+  unsigned k=id*g.poseCount+i;float w=set->agPoses[i];
+  if(!w||k>=displacements.size())continue;
+  p+=vec3(displacements[k])*w;
+  if(n&&k<g.poseDnormal.size())*n+=vec3(g.poseDnormal[k])*w;
+ }
+ return p;
+}
+static float fog(vec3 pos,const RO& op){
+ vec3 delta=g_pcm->pos-pos;float zz=glm::dot(delta,delta);
+ float z=zz>1.e-8f?zz*invlength(zz):0,a=fabsf(g_pcm->sNearFog),b=fabsf(g_pcm->sFarFog);
+ float t;
+ if(g_fogType==1){
+  float nearR=1.f/std::max(a,1.e-6f),farR=1.f/std::max(b,1.e-6f);
+  t=(nearR-1.f/std::max(z,1.e-4f))/std::max(nearR-farR,1.e-6f);
+ }else t=(z-a)/std::max(b-a,1.e-6f);
+ return sat(sat(t)*g_pcm->uFogMax*(op.uFog>=.001f?op.uFog:1.f)*g_pcm->rgbaFog.a);
+}
+struct LocalLight{const LIGHTBLK* l;vec3 dir;float range2;};
+static LocalLight nearLights[2*MAX_LIGHTS+1];
+static int nNear;
+static void gather(const RO& op,const vec3& low,const vec3& high){
+ nNear=0;
+ auto consider=[&](const LIGHTBLK& l){
+  if(l.fExcludeDynamicObjects&&op.fDynamic)return;
+  float range2=1.e36f;
+  if(l.lightk==LIGHTK_Position&&l.constant<0.f&&l.invDst>0.f){
+   float radius=-l.invDst/l.constant;
+   range2=radius*radius*1.00001f;
+   vec3 p(l.pos);vec3 d=p-glm::clamp(p,low,high);
+   if(glm::dot(d,d)>range2)return;
+  }else if(l.lightk>=LIGHTK_Frustrum){
+   vec3 c=(low+high)*.5f,e=(high-low)*.5f;
+   const auto& m=l.matFrustrum;vec4 h=m*vec4(c,1);
+   vec4 pad=glm::abs(m[0])*e.x+glm::abs(m[1])*e.y+glm::abs(m[2])*e.z;
+   float w=h.w+pad.w+.001f;
+   if(w<0||fabsf(h.x)>w+pad.x||fabsf(h.y)>w+pad.y||fabsf(h.z)>w+pad.z)return;
+  }
+  nearLights[nNear++]={&l,normal(vec3(l.dir)),range2};
+ };
+ if(g_ptvDrawContext)consider(wiiTvLights[g_ptvDrawContext==&g_tvRight?1:0]);
+ else{
+  for(int i=0;i<activeLights.numStaticLights;i++){
+   unsigned ix=activeLights.staticLightIndices[i];if(ix<lightBlk.size())consider(lightBlk[ix]);
+  }
+  if(op.fDynamicLight||op.trlk==TRLK_Dynamic)for(int i=0;i<activeLights.numDynamicLights;i++){
+   unsigned ix=activeLights.dynamicLightIndices[i];if(ix<lightBlk.size())consider(lightBlk[ix]);
+  }
+ }
+}
+static void illuminate(Point& dst,vec3 n,vec4 base,float self,const RO& op,float mist){
+ float sh=g_psw->lsmDefault.uShadow,mid=g_psw->lsmDefault.uMidtone+self*.000031f;
+ vec3 hi(0.f);
+ auto add=[&](const LocalLight& src){
+  const LIGHTBLK& l=*src.l;
+  vec3 dir(src.dir);float k=1;
+  if(l.lightk==LIGHTK_Position){
+   dir=vec3(l.pos)-dst.pos;
+   float d=glm::dot(dir,dir);if(d<1.e-12f||d>src.range2)return;
+   float inv=invlength(d);k=sat(l.constant+l.invDst*inv);if(k<=0)return;dir*=inv;
+  }else if(l.lightk>=LIGHTK_Frustrum){
+   vec4 h=l.matFrustrum*vec4(dst.pos,1);
+   if(h.w<=0||fabsf(h.x)>h.w||fabsf(h.y)>h.w||fabsf(h.z)>h.w)return;
+   vec2 q=glm::abs(vec2(h)/h.w);
+   auto f=glm::clamp(l.falloffScale*vec4(q,glm::dot(q,q),h.w)+l.falloffBias,vec4(0),vec4(1));
+   k=f.x*f.y*f.z*f.w;
+  }
+  float dp=glm::dot(n,dir);
+  vec3 val=glm::max(vec3(l.ru)*(dp+dp*dp*dp)+vec3(l.du),vec3(0))*k;
+  sh+=val.x;mid+=val.y;hi+=vec3(l.color)*val.z;
+ };
+ for(int i=0;i<nNear;i++)add(nearLights[i]);
+ float left=sat(1-std::max({hi.x,hi.y,hi.z}));
+ float m=std::clamp(mid,0.f,left);
+ float a=std::clamp(sh,0.f,left-m);
+ float lum=(base.r+base.g+base.b)*(op.darken/3.f);
+ dst.color=pack({lum*a,lum*m,0,base.a*op.uAlpha});
+ dst.spec=pack({hi*lum,mist});
+}
+static std::vector<Point> pts,projPts;
+static int zWrite,zTest,blend,cutoff;
+static unsigned diffuse,ambient,specular,atmosphere;
+static const INDICE* faces;
+// static lighting cache
+static void draw(unsigned first,unsigned n,int mode,int z,int cutoff){
+ cane_pass(diffuse,ambient,specular,mode,z,zTest,cutoff,atmosphere,0);
+ cane_batch(pts.data(),faces+first/3,n,0);
+}
+static void shadows(const SUBGLOB& s,const RPL& r){
+ const auto& o=r.ro;
+ if(!(o.grfglob&3)||!zWrite||!zTest)return;
+ vec3 center(o.model*vec4(s.posCenter,1));
+ projPts.resize(pts.size());
+ for(int i=0;i<activeShadows.numShadows;i++){
+  unsigned ix=activeShadows.shadowsIndices[i];
+  if(ix>=shadowBlk.size())continue;
+  const auto& a=shadowBlk[ix];
+  if(!((o.grfglob&1&&a.shdk==2)||(o.grfglob&2&&a.shdk==3)))continue;
+  float range=a.sRadiusEffect+r.pglob->rSubglobRadius*s.sRadius;
+  vec3 d=center-vec3(a.posEffect);if(glm::dot(d,d)>range*range)continue;
+  if(unsigned(a.textureSlot)>=wiiShadowTextures.size()||!wiiShadowTextures[a.textureSlot])continue;
+  for(size_t j=0;j<pts.size();++j){
+   auto& p=projPts[j];p.pos=pts[j].pos;
+   vec4 q=a.matWorldToUv*vec4(p.pos,1);
+   float w=std::max(a.wMin,std::min(q.w,a.wMax));
+   float alpha=q.w>=a.wFadeMin?a.rgba.a:0;
+   p.uv=fabsf(w)>1.e-5f?(vec2(q)+.5f*(w-q.w))/w:vec2(0);
+   p.color=pack({1,1,1,alpha});p.spec=0;
+  }
+  cane_pass(wiiShadowTextures[a.textureSlot],0,0,a.fDynamic?5:4,0,1,0,0,1);
+  cane_batch(projPts.data(),s.indices.data(),s.indexCount,0);
+ }
+}
+static void part(RPL& r,const SUBGLOB& s,const GLOBSET* set){
+ if(s.vertices.empty()||s.indices.empty()||!s.pshd)return;
+ auto& g=*r.pglob;auto& o=r.ro;const SHD& mat=*s.pshd;
+ const SAI* anim=s.uvSai;
+ vec2 scroll=anim&&(anim->grfsai&2)?vec2(anim->tcx.du,anim->tcx.dv):vec2(0);
+ diffuse=ambient=specular=0;
+ if(!mat.atex.empty()){
+  auto& t=mat.atex[0];
+  int frame=std::clamp(anim?int(anim->iframe):0,0,std::max(0,int(t.abmp.size())-1));
+  auto pick=[&](const auto& v)->unsigned{return frame<int(v.size())?v[frame]:0;};
+  diffuse=pick(t.glDiffuseMap);
+  if(!diffuse&&frame<int(t.abmp.size())&&t.abmp[frame])diffuse=t.abmp[frame]->glDiffuseMap;
+  if(mat.shdk==SHDK_ThreeWay){ambient=pick(t.glShadowMap);specular=pick(t.glSaturateMap);}
+ }
+ bool volume=mat.shdk==SHDK_ProjectedVolume;
+ if(volume&&!(mat.grfshd&2))diffuse=0;
+ atmosphere=g_fogType&&g_pcm->rgbaFog.a>0&&!g_ptvDrawContext?pack(g_pcm->rgbaFog)|1u:0;
+ static std::vector<vec3> normals;bool lit=ambient&&specular;
+ auto* saved=lit?lookup(s,g,o):nullptr;
+ if(!hit(saved,s,o,scroll)){
+ vec3 low(1e36f),high(-1e36f);
+ if(lit)normals.resize(s.vertices.size());
+ pts.resize(s.vertices.size());
+ for(unsigned j=0;j<pts.size();j++){
+  const auto& v=s.vertices[j];auto& p=pts[j];unsigned vid=s.baseVertex+j;
+  vec3 n=v.normal;
+  vec3 x=pose(v.pos,&n,set,g,vid);
+  if(s.cibnd)x=skin(x,&n,v.boneIndices,v.boneWeights,set);
+  p.pos=vec3(o.model*vec4(x,1));p.uv=v.uv+scroll;
+  if(o.warpType&&g.pwarpGlob)for(int k=0;k<std::min(o.warpCmat,4);k++){
+   unsigned m=k*o.warpCvtx+vid;if(m>=g.pwarpGlob->state.size())continue;
+   auto& w=g.pwarpGlob->state[m];
+   if(o.warpType&WARP_POS)p.pos+=vec3(o.amatDpos[k]*w);
+   if(o.warpType&WARP_UV)p.uv+=vec2(o.amatDuv[k]*w);
+  }
+  if(lit){normals[j]=normal(glm::mat3(o.model)*n);low=glm::min(low,p.pos);high=glm::max(high,p.pos);}
+  else{
+   float f=atmosphere?fog(p.pos,o):0;
+   vec4 color=volume?mat.rgbaVolume:v.color;
+   p.color=pack({vec3(color)*o.darken,color.a*o.uAlpha});p.spec=byteval(f);
+  }
+ }
+ if(lit){
+  gather(o,low,high);
+  for(unsigned j=0;j<pts.size();j++){
+   auto& p=pts[j];float f=atmosphere?fog(p.pos,o):0;
+   illuminate(p,normals[j],s.vertices[j].color,s.unSelfIllum,o,f);
+  }
+ }
+ remember(saved,s,o,scroll);
+ }
+ faces=s.indices.data();
+ int old=blend;
+ if(r.rp==RP_Translucent)blend=mat.grfshd==2||mat.grfshd==6?1:2;
+ auto fn=g.PFNDRAW?g.PFNDRAW:DrawSubGlob;
+ fn(0,0,s.indices.size()*3);
+ shadows(s,r);blend=old;
+}
+}
+void DrawSubGlob(int,int first,int n){gxdraw::draw(first,n,gxdraw::blend,gxdraw::zWrite,gxdraw::cutoff);}
+void DrawTranslucent(int,int first,int n){
+ using namespace gxdraw;
+ if(zTest&&blend!=2)draw(first,n,blend,1,230);
+ draw(first,n,blend,0,zTest&&blend!=2?-230:0);
+}
+void DrawProjVolume(int,int first,int n){gxdraw::draw(first,n,2,0,1);}
+void DrawMurkClear(int,int first,int n){gxdraw::draw(first,n,1,1,0);}
+void DrawMurkFill(int,int first,int n){gxdraw::draw(first,n,1,0,0);}
+void DrawGlob(RPL* p){
+ if(!p||!p->pglob||!g_pcm)return;
+ gxdraw::camera();
+ for(const auto& s:p->pglob->asubglob)gxdraw::part(*p,s,p->palo?&p->palo->globset:nullptr);
+ cane_restore(@@local_0@@ a,float x,float y,float right,float bottom,bool additive){
+ if(a<=0||right<=x||bottom<=y)return;
+ cane_gui_begin(g_gl.width,g_gl.height);
+ if(additive)cane_blend(2);
+ wii_gui::rect(0,x,y,right-x,bottom-y,glm::vec4(r,g,b,a)/255.f);
+ cane_gui_end();
+}
+

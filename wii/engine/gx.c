@@ -10,8 +10,18 @@ static unsigned char *pool;
 static unsigned used,allocated,valid;
 unsigned gx_bytes(void){return used;}
 int gx_mem2(void){return ((u32)pool>>28)==9;}
+static unsigned serial;
+unsigned gx_world_serial(void){return serial;}
 int gx_level(unsigned demand){
+ ++serial;
  if(demand>POOL_BYTES)return 0;
+ if(valid)GX_DrawDone();
+ extern void* wii_pixels(void*,unsigned) __attribute__((weak));
+ if(wii_pixels){
+  pool=wii_pixels(pool,demand);
+  allocated=pool?demand:0;
+  used=0;valid=0;GX_InvalidateTexAll();return pool!=NULL;
+ }
  if(!pool){
   u32 low=((u32)SYS_GetArena2Lo()+31u)&~31u,high=(u32)SYS_GetArena2Hi();
   if(high>=low&&high-low>=POOL_BYTES){
@@ -23,7 +33,6 @@ int gx_level(unsigned demand){
   if(pool&&!gx_mem2())free(pool);
   pool=memalign(32,demand);allocated=pool?demand:0;
  }
- if(valid)GX_DrawDone();
  used=0;valid=0;
  GX_InvalidateTexAll();
  return pool!=NULL;
