@@ -20,15 +20,16 @@ def run():
     ap.add_argument('--ids',nargs='+',type=lambda s:int(s,0))
     ap.add_argument('--frames',type=int,default=46)
     ap.add_argument('--limit',type=int,default=185)
-    ap.add_argument('--mode',choices=['metrics','controls','image','exits','geometry'],default='metrics')
+    ap.add_argument('--mode',choices=['metrics','controls','image','exits','geometry','direct','classic','scalar'],default='metrics')
     ap.add_argument('--exe',default='levelscan.dol',help='Use a saved levelscan build for a reference measurement.')
+    ap.add_argument('--capacity',action='store_true',help='Finish after offline frame collection stops')
     opts=ap.parse_args()
     ids=opts.ids or list(names())
     if not all(i in names() for i in ids):raise ValueError(ids)
     if not re.fullmatch('[a-zA-Z0-9_-]+',opts.profile):raise ValueError
     dol=out/(opts.profile+'-qa.dol')
-    with dol.open('xb') as f:f.write(program(ids,opts.frames,{'metrics':0,'geometry':0x1241,'exits':0x1240,'controls':0x1235,'image':0x1237}[opts.mode],opts.exe))
-    subprocess.run(['pwsh','-NoProfile','-File',str(here/'run.ps1'),'-Name',opts.profile,'-InputFile',str(dol),'-OnlyXFB','-Seconds',str(opts.limit),'-MaxFrames',str(max(1,len(ids)*opts.frames-5)),'-Fast','-AllowSave']+(['-DefaultCopies'] if opts.mode=='image' else []),check=True)
+    with dol.open('xb') as f:f.write(program(ids,opts.frames,{'metrics':0,'direct':1,'classic':3,'scalar':4,'geometry':0x1241,'exits':0x1240,'controls':0x1235,'image':0x1237}[opts.mode],opts.exe))
+    subprocess.run(['pwsh','-NoProfile','-File',str(here/'run.ps1'),'-Name',opts.profile,'-InputFile',str(dol),'-OnlyXFB','-Seconds',str(opts.limit),'-MaxFrames',str(max(1,len(ids)*opts.frames-5)),'-Fast','-AllowSave']+(['-IdleSeconds','8'] if opts.capacity else [])+(['-DefaultCopies'] if opts.mode=='image' else []),check=True)
     if opts.mode!='image':
         from readlevels import report
         d=report(opts.profile,3)

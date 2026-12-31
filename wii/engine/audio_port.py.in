@@ -1,7 +1,301 @@
 from pathlib import Path
 import re
 here=Path(__file__).parent
+
+def advance_envelopes(s):
+ # The mixer reads one level per scheduler tick. Keep each level-change
+ # event, including ADSR transitions that do not wait for a counter wrap.
+ fast='''static void WiiAdvanceEffectEnvelope(EFFECTVOICE& a, unsigned remaining)
+{
+    constexpr unsigned mask = 0x7fffff;
+    while (remaining && a.envelopePhase != EffectEnvelope_Stopped) {
+        const bool sustain = a.envelopePhase == EffectEnvelope_Sustain;
+        const bool falling = a.envelopeDecreasing;
+        const bool slowRise = a.envelopeExponential && !falling && a.envelopeLevel > 0x6000;
+        // A phase may already be past its target, e.g. decay to 0x8000.
+        // In that case the very next sample must check the transition.
+        const bool atTarget = sustain ? falling && a.envelopeLevel <= 0 :
+            (falling ? a.envelopeLevel <= a.envelopeTarget : a.envelopeLevel >= a.envelopeTarget);
+        if (!atTarget) {
+            // ADSR shift is five bits. The increment is a power of two,
+            // and an overflow resets the counter to zero, discarding excess.
+            const unsigned periodLog = unsigned((std::max)(0, a.envelopeShift - 11)) + (slowRise ? 2u : 0u);
+            const unsigned incLog = 23u - periodLog;
+            const unsigned idle = (mask - a.envelopeCounter) >> incLog;
+            if (remaining <= idle) {
+                a.envelopeCounter += remaining << incLog;
+                return;
+            }
+            remaining -= idle;
+            a.envelopeCounter += idle << incLog;
+            // Only batch when neither the increment nor the level step can
+            // change. A falling linear envelope stops on its first zero.
+            if (sustain && (!a.envelopeExponential || slowRise)) {
+                const unsigned tail = remaining - 1;
+                const int wraps = 1 + int(tail >> periodLog);
+                const int step = a.envelopeStep * (1 << (std::max)(0, 11 - a.envelopeShift));
+                const int level = a.envelopeLevel + wraps * step;
+                if (falling && level <= 0) {
+                    a.envelopeLevel = 0;
+                    a.envelopeCounter = 0;
+                    a.envelopePhase = EffectEnvelope_Stopped;
+                } else {
+                    a.envelopeLevel = (std::min)(level, 0x7fff);
+                    a.envelopeCounter = (tail << incLog) & mask;
+                }
+                return;
+            }
+        }
+        StepEffectEnvelope(a);
+        --remaining;
+    }
+}
+
+'''
+ # Both sequencers implement the same ADSR counters, but own distinct
+ # state types, transition functions and clocks. Share no runtime state.
+ music=fast.replace('EFFECTVOICE&','MusicEnvelope&').replace('EffectEnvelope_', 'MusicEnvelopePhase::')
+ music=music.replace('EffectEnvelope(', 'MusicEnvelope(')
+ music=re.sub(r'a\.envelope([A-Z])',lambda m: 'a.'+m[1].lower(),music)
+ for lane,voice,anchor,block in (
+     ('Effect','active','static bool ReserveEffectHardwareVoice(int incomingPriority)',fast),
+     ('Music','active.envelope','void UpdateMusicEnvelopes()',music)):
+  old=f'\t\tfor (int sample = 0; sample < 200; ++sample)\n\t\t\tStep{lane}Envelope({voice});'
+  if old not in s:
+   old=old.replace('\n','\r\n')
+  assert s.count(old)==s.count(anchor)==1
+  s=s.replace(anchor,block+anchor).replace(old,f'\t\tWiiAdvance{lane}Envelope({voice}, 200);')
+ return s
+
+def cache_effects(s):
+ # Keep the raw decoder available to the cache and the ADPCM comparison.
+ # The voice always gets its own vector, including during a release fade.
+ cache='''bool DecodeEffectAdpcm(const EFFECTBANK& bank, uint32_t first, uint32_t end, DecodedEffectSample& result){
+    return DecodeEffectAdpcm(bank, first, end, result, false);
+}
+
+extern "C" void* wii_bake_alloc(unsigned);
+extern "C" void wii_free(void*);
+extern "C" unsigned wii_mem2_used();
+namespace {
+struct WiiBankSample {
+    const EFFECTBANK* bank;
+    uint32_t first, end, count, loopBegin, loopLength;
+    int16_t* pcm;
+    bool loop;
+};
+static WiiBankSample bankSamples[20]{};
+
+static void DropBankSamples(bool keepCommon) {
+    for (auto& entry : bankSamples) {
+        if (!entry.bank || (keepCommon && entry.bank->ibnk == 0)) continue;
+        wii_free(entry.pcm);
+        entry = {};
+    }
+}
+
+static void WarmBankSamples(const EFFECTBANK& bank) {
+    // Only the normal loading path warms a bank. Leave the original
+    // on-demand path intact when the arena is busy or fragmented.
+    const bool common = bank.ibnk == 0;
+    unsigned space = (common ? 641u : 768u) * 1024u;
+    for (const auto& entry : bankSamples)
+        if (entry.bank && (entry.bank->ibnk == 0) == common)
+            space -= entry.count * sizeof(int16_t);
+    auto install=[&](WiiBankSample* slot,unsigned first,unsigned end,unsigned count){
+        const unsigned bytes=count*sizeof(int16_t);
+        auto* pcm=static_cast<int16_t*>(wii_bake_alloc(bytes));
+        if(!pcm)return false;
+        DecodedEffectSample sample;
+        if(!DecodeEffectAdpcm(bank,first,end,sample,true)||sample.pcm.size()!=count){
+            wii_free(pcm);
+            return false;
+        }
+        std::memcpy(pcm,sample.pcm.data(),bytes);
+        *slot={&bank,first,end,count,sample.loopBegin,sample.loopLength,pcm,sample.loop};
+        space-=bytes;
+        return true;
+    };
+    for (const auto& sound : bank.sounds) for (const auto& grain : sound.grains) {
+        if (space < 64000) break;
+        if (wii_mem2_used() > 40u*1024u*1024u) return;
+        if (!grain.hasTone || (grain.tone.flags & 8)) continue;
+        const uint32_t first = grain.tone.sampleOffset, end = grain.tone.sampleEndOffset;
+        if (end <= first || end > bank.sampleSize || end-first < 9152) continue;
+        WiiBankSample* slot = nullptr;
+        bool duplicate = false;
+        for (auto& entry : bankSamples) {
+            if (entry.bank == &bank && entry.first == first && entry.end == end) duplicate = true;
+            if (!slot && !entry.bank) slot = &entry;
+        }
+        if (!slot) return;
+        if (duplicate) continue;
+        // A zero predictor inside a loop guarantees that its second pass
+        // ends with the same history as the first. In the shared bank also
+        // try one bounded pass for dependent loops. An unstable predictor
+        // must go through the full on-demand decoder instead.
+        uint32_t count = 0, loopFirst = 0;
+        bool inLoop = false, independent = false;
+        for (size_t pos = first; pos+16 <= end; pos+=16) {
+            const auto* p = bank.bytes.data() + bank.sampleOffset + pos;
+            if (p[1] & 4) { inLoop = true; loopFirst = pos; independent = false; }
+            if ((p[0] >> 4) == 0) independent = true;
+            if (p[1] & 1) {
+                const bool loop = (p[1]&2) && inLoop;
+                if (loop && !independent && !common) break;
+                const size_t blocks = (pos+16-first)/16 + (loop ? (pos+16-loopFirst)/16 : 0);
+                if (blocks <= space / 56) count = blocks * 28;
+                break;
+            }
+        }
+        if (count < 32000) continue;
+        install(slot,first,end,count);
+    }
+    // Spend only the remaining budget on medium, non-looping effects.
+    // Select at most two by samples * reference count. The actual tone,
+    // loop semantics and limiting of voices still belong to the sequencer.
+    for(unsigned pass=0;pass<2 && space>=20000 && wii_mem2_used()<=40u*1024u*1024u;pass++){
+        WiiBankSample* slot=nullptr;
+        for(auto& entry:bankSamples)if(!entry.bank){slot=&entry;break;}
+        if(!slot)return;
+        unsigned best=0,start=0,stop=0,size=0;
+        for(const auto& sound:bank.sounds)for(const auto& grain:sound.grains){
+            if(!grain.hasTone||(grain.tone.flags&8))continue;
+            unsigned first=grain.tone.sampleOffset,end=grain.tone.sampleEndOffset;
+            if(end<=first||end>bank.sampleSize||end-first<5728)continue;
+            bool duplicate=false;
+            for(const auto& e:bankSamples)
+                if(e.bank==&bank&&e.first==first&&e.end==end){duplicate=true;break;}
+            if(duplicate)continue;
+            unsigned count=0;
+            for(size_t pos=first;pos+16<=end && pos-first<=space/56*16;pos+=16){
+                const auto flags=bank.bytes[bank.sampleOffset+pos+1];
+                if(flags&1){if(!(flags&2))count=((pos-first)/16+1)*28;break;}
+            }
+            if(count<10000||count>=32000||count>space/2)continue;
+            unsigned score=0;
+            for(const auto& s:bank.sounds)for(const auto& g:s.grains)
+                if(g.hasTone&&!(g.tone.flags&8)&&g.tone.sampleOffset==first&&g.tone.sampleEndOffset==end)score+=count;
+            if(score>best){best=score;start=first;stop=end;size=count;}
+        }
+        if(!size||!install(slot,start,stop,size))break;
+    }
+}
+
+static bool WiiGetBankSample(const EFFECTBANK& bank, uint32_t first, uint32_t end, DecodedEffectSample& out) {
+    if (end > first && end-first >= 5728) for (const auto& entry : bankSamples) {
+        if (entry.bank != &bank || entry.first != first || entry.end != end) continue;
+        out.pcm.assign(entry.pcm, entry.pcm + entry.count);
+        out.loop = entry.loop;
+        out.loopBegin = entry.loopBegin;
+        out.loopLength = entry.loopLength;
+        return true;
+    }
+    return DecodeEffectAdpcm(bank, first, end, out);
+}
+}
+
+'''
+ for key,repl in [
+     ('bool PlayEffectTone(',cache+'bool PlayEffectTone('),
+     ('!DecodeEffectAdpcm(bank, tone.sampleOffset, tone.sampleEndOffset, decoded)',
+      '!WiiGetBankSample(bank, tone.sampleOffset, tone.sampleEndOffset, decoded)'),
+     ('s_effectBanks[ibnk] = std::move(replacement);',
+      's_effectBanks[ibnk] = std::move(replacement);\n\tif (!ibnk || fileName) WarmBankSamples(*s_effectBanks[ibnk]);'),
+     ('// Retain only Common', 'DropBankSamples(true);\n    // Retain only Common'),
+     ('for (std::unique_ptr<EFFECTBANK>& bank : s_effectBanks)', 'DropBankSamples(false);\n\tfor (std::unique_ptr<EFFECTBANK>& bank : s_effectBanks)')]:
+  assert s.count(key)==1,key
+  s=s.replace(key,repl)
+ return s
+
 def wavadapt(s):
+ s=advance_envelopes(s)
+ # Audio effects advance in 240 Hz ticks independently of game frames.
+ # Never let an extra tick change the next gameplay or animation draw.
+ # Match the 31-bit rand() range and recurrence of the Wii C library.
+ assert s.count('std::rand()')==11
+ s="""static int WiiEffectRand(){
+ static unsigned long long state=1;
+ state=state*0x5851f42d4c957f2dULL+1;
+ return int((state>>32)&0x7fffffffU);
+}
+"""+s.replace('std::rand()', 'WiiEffectRand()')
+ # Decode two consecutive samples from each byte. The predictor still sees
+ # every sample, including the transient passes of an authored loop.
+ start=s.index('bool DecodeEffectAdpcm(')
+ stop=s.index('void SetEffectVoicePan(',start)
+ body=s[start:stop]
+ begin=body.index('\tfor (std::size_t block = begin;')
+ done=body.index('\t// The SPU2 carries',begin)
+ body=body[:begin]+'''    // Scan only the block flags before allocating, as the supplied end
+    // can be a bank limit. The first end marker defines the real length.
+    @@local_14@@ auto flags=bank.bytes[block+1];
+        if(flags&4){loopBlockStart=block;sawLoopStart=true;}
+        if(flags&1){
+            loopBlockEnd=block+16;
+            decoded.loop=(flags&2)&&sawLoopStart;
+            sawEnd=true;
+            break;
+        }
+    }
+    if(!sawEnd)return false;
+    auto decodeBlocks=[&](std::size_t first,int16_t* dst,unsigned previous=0){
+        for(std::size_t block=first;block<loopBlockEnd;block+=16){
+            const uint8_t* p=bank.bytes.data()+block;
+            const int shift=p[0]&15;
+            const int* filter=coefficients[p[0]>>4];
+            const int a=filter[0],b=filter[1];
+            // A zero predictor overwrites both histories after two samples.
+            // From this block onward the last loop pass is identical.
+            // A matching predictor state at the same block boundary
+            // also guarantees an identical suffix. Never read history
+            // before the start of the prior pass.
+            if(previous && ((!a&&!b) || (block>first &&
+                history1==(dst-previous)[-1] && history2==(dst-previous)[-2]))){
+                const std::size_t count=(loopBlockEnd-block)/16*28;
+                const int16_t* src=dst-previous;
+                std::memcpy(dst,src,count*sizeof(int16_t));
+                history1=src[count-1];history2=src[count-2];
+                return;
+            }
+            auto sample=[&](int nibble) __attribute__((always_inline)){
+                int v=(((nibble^8)-8)*4096)>>shift;
+                v+=(a*history1+b*history2+32)>>6;
+                v=std::clamp(v,-32768,32767);
+                history2=history1;
+                history1=v;
+                *dst++=static_cast<int16_t>(v);
+            };
+            for(unsigned i=2;i<16;i++){
+                const unsigned bits=p[i];
+                sample(bits&15);
+                sample(bits>>4);
+            }
+        }
+    };
+    const std::size_t n=(loopBlockEnd-begin)/16*28;
+    if(decoded.loop){
+        decoded.loopBegin=(loopBlockStart-begin)/16*28;
+        decoded.loopLength=n-decoded.loopBegin;
+        decoded.pcm.reserve(n+decoded.loopLength);
+    }
+    decoded.pcm.resize(n);
+    decodeBlocks(begin,decoded.pcm.data());
+''' + body[done:]
+ body=body.replace('\tUINT32 loopStart = 0;\n','').replace('\t\tstd::vector<int16_t> decodedLoop;\n','')
+ a=body.index('\t\t\tdecodedLoop.clear();')
+ b=body.index('\t\t\tdecoded.loopBegin = passBegin;',a)
+ body=body[:a]+'''            @@local_13@@resize(passBegin+encodedLoopLength);
+            decodeBlocks(loopBlockStart,decoded.pcm.data()+passBegin,encodedLoopLength);
+''' + body[b:]
+ # Only a warm-up probe can give up after the first repeat. Never
+ # install a truncated or unverified loop in a bank slot.
+ for key,value in [('DecodedEffectSample& decoded)', 'DecodedEffectSample& decoded, bool probe)'),
+                   ('iteration < 32;', 'iteration < (probe ? 1 : 32);'),
+                   ('if (!loopConverged)', 'if (!loopConverged && probe) return false;\n\t\tif (!loopConverged)')]:
+  assert body.count(key)==1,key
+  body=body.replace(key,value)
+ s=s[:start]+'__attribute__((optimize("O3"))) '+body+s[stop:]
  a=s.index('// Bank 0 is permanent',s.index('void KillSoundSystem()'))
  b=s.index('}',a)
  s=s[:a]+'''// The last pending and retired voices have been detached synchronously.
@@ -13,6 +307,18 @@ def wavadapt(s):
     }
     s_ibnkWorldCur = -1;
 '''+s[b:]
+ s=cache_effects(s)
+ # Build the optional hints from this extraction, without embedding any audio.
+ base=here.parent/'disc/runtime/Worlds'
+ hints=sorted(set(f.name for f in base.glob('*/*/*/Dialogs/VAG_*.wav')
+                  if re.fullmatch(r'VAG_[0-9a-fA-F_]+\.wav',f.name) and 1500000<=f.stat().st_size<=2097152))
+ dialogue=(here/'dialogue.inc').read_text(encoding='utf8').replace('WII_DIALOGUE_HINTS',''.join('"'+name+'",' for name in hints))
+ for key,repl in [('static void VagLoadWorkerMain()',dialogue+'\nstatic void VagLoadWorkerMain()'),
+                  ('!LoadPcmWave(request.path, request.format, request.pcm)','!WiiTakeDialogue(request@@local_12@@'),
+                  ('DropBankSamples(true);','WiiDropDialogue();\n    DropBankSamples(true);'),
+                  ("// Retail's first MVGK row", "WiiWarmDialogue();\n    // Retail's first MVGK row")]:
+  assert s.count(key)==1,key
+  s=s.replace(key,repl)
 
  s=s.replace('static thread_local int recursionDepth = 0;', 'static int recursionDepth = 0; // Serialized by the music lock on Wii.')
 
@@ -22,15 +328,28 @@ def wavadapt(s):
  s=s[:a]+'static bool LoadMusic989Bytes(const std::vector<uint8_t>& data);\\n'.replace('\\n','\n')+s[a:b]+"return LoadMusic989Bytes(data);\n}\nstatic bool LoadMusic989Bytes(const std::vector<uint8_t>& data){\n    "+s[b:]
 
  for a,b in [('std::thread','wii::thread'),('std::recursive_mutex','wii::recursive_mutex'),('std::mutex','wii::mutex'),('std::condition_variable','wii::condition_variable'),('std::this_thread::sleep_for','wii::sleep_for'),('#elif !defined(__ANDROID__) && !defined(__SWITCH__)','#elif !defined(CANE_WII) && !defined(__ANDROID__)')]:s=s.replace(a,b)
- s=s.replace('@@local_4@@','wii::le(value, bytes.data() + offset);')
+ s=s.replace('@@local_11@@','wii::le(value, bytes.data() + offset);')
  s=re.sub(r'std::memcpy\(&([\w.]+), ((?:file|grain.data)\.data\(\)[^,]*), [^\n]+?\);',r'wii::le(\1, \2);',s)
- s=s.replace('@@local_3@@','{ auto q=grain.data.data()+index*sizeof(value); auto v=reinterpret_cast<const uint8_t*>(&value);for(unsigned i=0;i<sizeof(value);i++)q[i]=v[sizeof(value)-1-i]; }')
- k='@@local_2@@'
+ s=s.replace('@@local_10@@','{ auto q=grain.data.data()+index*sizeof(value); auto v=reinterpret_cast<const uint8_t*>(&value);for(unsigned i=0;i<sizeof(value);i++)q[i]=v[sizeof(value)-1-i]; }')
+ k='@@local_9@@'
  assert k in s
  s=s.replace(k,k+'''
             auto width = format.bitsPerSample / 8u;
             if(width > 1 && width <= 4)for(size_t j=0; j+width<=pcm.size();j+=width)
                 std::reverse(pcm.begin()+j,pcm.begin()+j+width);''')
+ k='bool LoadPcmWave(const std::filesystem::path& path'
+ assert s.count(k)==1
+ s=s.replace(k,(here/'pcm.inc').read_text(encoding='utf8')+'\n'+k)
+ src='@@local_8@@'
+ assert s.count(src)==1
+ s=s.replace(src,'''const int result=WiiReadPcm16(input,format,pcm);
+    if(result)return result==1;
+    std::vector<uint8_t> file;
+    if(!WiiReadBytes(input,file))return false;''')
+ src='@@local_7@@'
+ assert s.count(src)==2
+ s=s.replace(src,'std::vector<uint8_t> data; if(!WiiReadBytes(input,data))return false;',1)
+ s=s.replace(src,'std::vector<uint8_t> data; if(!WiiReadBytes(input,data))return;')
  return s
 def setup(write):
  for f in ['threads.hpp']:
@@ -46,5 +365,35 @@ def setup(write):
     bool started=false,semReady=false;
     std::atomic<bool> stop{false};
 '''+s[s.index('    std::array<float, kFrames * 2> mix'):s.index('Result FillAndQueue')]+(here/'output.inc').read_text()
- s=s.replace('std::mutex','wii::mutex').replace('@@local_1@@','static_cast<Device*>(native)->lock.lock();').replace('@@local_0@@','static_cast<Device*>(native)->lock.unlock();')
+ s=s.replace('std::mutex','wii::mutex').replace('@@local_6@@','static_cast<Device*>(native)->lock.lock();').replace('@@local_5@@','static_cast<Device*>(native)->lock.unlock();')
+ a=s.index('template <typename Reader>\nvoid MixVoice(')
+ b=s.index('// The bytes the voice lacks',a)
+ s=s[:a]+(here/'mixspan.inc').read_text(encoding='utf8')+'\n'+s[b:]
+ assert s.count('struct Pcm16\n')==1
+ s=s.replace('struct Pcm16\n',(here/'mixppc.inc').read_text(encoding='utf8')+'\n'+(here/'roompairs.inc').read_text(encoding='utf8')+'\nstruct Pcm16\n')
+ old="""        @@local_4@@"""
+ assert s.count(old)==1
+ s=s.replace(old,'''        const auto @@local_3@@2u;
+        float sample;
+        asm("psq_l %0,0(%1),1,6":"=f"(sample):"b"(p),"m"(*reinterpret_cast<const unsigned char (*)[2]>(p)));
+        return sample;''')
+ k='@@local_2@@'
+ assert s.count(k)==1
+ s=s.replace(k,'{ WiiPcmScale scope; '+k+' }')
+ k='const IXAudio2Voice::Levels levels = s->CurrentLevels();'
+ assert s.count(k)==1
+ s=s.replace(k,k+"""
+        if(frames<=kFrames){
+            float wet[kFrames*2];
+            const float* source=s->input.data();
+            if(s->effect){
+                WiiRoom(*s,wet,frames);
+                source=wet;
+            }
+            @@local_1@@ auto& send=levels.sends[i];
+                float *dest=send.destination==master ? output @@local_0@@
+                WiiStereoSend(dest,source,send.matrix.data(),levels.volume,frames);
+            }
+            continue;
+        }""")
  write('platform/mixer.cpp',s.encode())

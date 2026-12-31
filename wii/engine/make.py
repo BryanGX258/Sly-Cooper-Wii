@@ -62,7 +62,8 @@ def build(name):
  if name in native.files:args=native.inc
  if name=='wii_host' and os.environ.get('SLY_PROFILER'):args=args+['-DSLY_PROFILER']
  if name in video.extra:args=video.inc+(['-x','c','-O3'] if name!='movie' else ['-iquote','.'])
- if name in ('mixer','render','raster','mesh','ms','light','glob','shadow','hud','gui','alo','math','jt','mark','so','update','tail','act','asega','geom','xp','bsp','cm','solve','step','cptn','sma','wr','freeze','splat'):args+=['-O3','-fno-math-errno','-fno-trapping-math']
+ if name in ('sound','gx','arena','alloc'):args+=['-O3']
+ if name in ('mixer','render','raster','mesh','ms','light','glob','shadow','hud','gui','alo','math','jt','mark','so','update','tail','act','asega','geom','xp','bsp','cm','solve','step','cptn','sma','wr','freeze','splat','dzg','bbmark','tv','binoc'):args+=['-O3','-fno-math-errno','-fno-trapping-math']
  r=use([*args,'-c',str(paths.get(name,'Sly1-Release/'+name+'.cpp')),'-o',target],name)
  if r.returncode:
   Path(target).unlink(missing_ok=True)

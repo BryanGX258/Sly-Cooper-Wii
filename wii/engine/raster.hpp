@@ -5,6 +5,8 @@
 extern "C" {
  void cane_view(const float*,const float*);
  void cane_pass(unsigned,unsigned,unsigned,int,int,int,int,unsigned,int);
+ void cane_page_start();
+ void cane_indexed(const void*,unsigned,const void*,unsigned,unsigned);
  void cane_batch(const void*,const void*,unsigned,int);
  void cane_blend(int);
  void cane_restore();

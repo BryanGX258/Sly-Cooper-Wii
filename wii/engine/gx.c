@@ -6,12 +6,27 @@
 #define POOL_BYTES (24*1024*1024)
 #define MAX_TEX 4096
 static GXTexObj textures[MAX_TEX] ATTRIBUTE_ALIGN(32);
+// Within a view a slot that keeps the same complete sampling state
+// needs only the new GX BP texture address. GUI and shadow binds are
+// not interchangeable with world textures. Only slots 0..2 are used.
+struct SlotLayout { u32 sample,address; };
+static struct SlotLayout layouts[MAX_TEX];
+static unsigned valid;
+int gx_repoint(unsigned from,unsigned to,unsigned slot){
+ if(!from||!to||from>valid||to>valid||slot>=3)return 0;
+ const struct SlotLayout* a=&layouts[from-1];
+ const struct SlotLayout* b=&layouts[to-1];
+ if(!b->sample||a->sample!=b->sample)return 0;
+ wgPipe->U8=0x61;
+ wgPipe->U32=((0x94u+slot)<<24)|b->address;
+ return 1;
+}
 static unsigned char *pool;
 // Each block owns complete GX textures. It is safe to reuse only after DrawDone.
 extern void* wii_pixels(void*,unsigned) __attribute__((weak));
 extern void wii_free(void*) __attribute__((weak));
 static unsigned char* blocks[MAX_TEX];
-static unsigned blockCount,remaining,used,allocated,valid;
+static unsigned blockCount,remaining,used,allocated;
 extern void gx_bake_release(void) __attribute__((weak));
 void gx_release(void){
  if(gx_bake_release)gx_bake_release();
@@ -131,7 +146,11 @@ unsigned gx_put(const u8 *src,unsigned w,unsigned h,unsigned fmt,unsigned flags)
  if(fmt==1)cmpr(gpu,src,w,h);else rgba(gpu,src,w,h,fmt==2);
  DCStoreRange(gpu,n);
  GXTexObj* t=&textures[valid++];
- GX_InitTexObj(t,gpu,w,h,fmt==1?GX_TF_CMPR:GX_TF_RGBA8,((flags&1)||(w&(w-1)))?GX_CLAMP:GX_REPEAT,((flags&2)||(h&(h-1)))?GX_CLAMP:GX_REPEAT,GX_FALSE);
+ const unsigned clampX=(flags&1)||(w&(w-1)),clampY=(flags&2)||(h&(h-1));
+ layouts[valid-1].sample=w&&h&&w<=1024&&h<=1024 ?
+  w|(h<<11)|((fmt==1)<<22)|(clampX<<23)|(clampY<<24):0;
+ layouts[valid-1].address=MEM_VIRTUAL_TO_PHYSICAL(gpu)>>5;
+ GX_InitTexObj(t,gpu,w,h,fmt==1?GX_TF_CMPR:GX_TF_RGBA8,clampX?GX_CLAMP:GX_REPEAT,clampY?GX_CLAMP:GX_REPEAT,GX_FALSE);
  GX_InitTexObjLOD(t,GX_LINEAR,GX_LINEAR,0,0,0,GX_FALSE,GX_FALSE,GX_ANISO_1);
  return valid;
 }

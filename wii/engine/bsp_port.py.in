@@ -6,13 +6,37 @@ changes concern pointers created after decoding, never bytes on disk.
 
 
 def apply(name, buf):
+    if name=='bsp.cpp':
+        # The traversal explicitly initializes all four fields on each push.
+        # Keep the per-output LSG reset in ClsgClipEdgeToBsp.
+        old=b'CEB aceb[32] = {};'
+        assert buf.count(old)==1 and b'*plsgOut = LSG{};' in buf
+        # A deep chain of simultaneous splits can exceed the local stack.
+        # Preserve all entries, including the sentinel at index zero.
+        for before,after in [(old,b"""CEB aceb[32];
+    std::vector<CEB> overflow;
+    CEB* bottom=aceb;
+    unsigned capacity=32;"""),
+                             (b'if (pceb <= aceb)',b'if (pceb <= bottom)'),
+                             (b'CEB* pcebNew = pceb + 1;',b"""if(pceb+1==bottom+capacity){
+                            const unsigned n=capacity;
+                            capacity*=2;
+                            overflow.resize(capacity);
+                            if(n==32)std::copy_n(aceb,n,overflow.data());
+                            bottom=overflow.data();
+                            pceb=bottom+n-1;
+                        }
+                        CEB* pcebNew = pceb + 1;""")]:
+            assert buf.count(before)==1
+            buf=buf.replace(before,after)
+        return buf
     if name=='jump.cpp':
         from pathlib import Path
         s=buf.decode('utf-8-sig').replace('\r\n','\n')
         a=s.index('static int CedgeFindAtPos')
         b=s.index('int FCheckJtEdgeNormal',a)
         part=s[a:b]
-        k='@@local_0@@'
+        k='@@local_1@@'
         assert part.count(k)==1
         part=part.replace(k,'''// The projected vertex may belong to either half of the adjacency list.
         for(int side=0;side<2;++side)
@@ -32,6 +56,30 @@ def apply(name, buf):
         return buf
     src = buf.decode('utf-8-sig').replace('\r\n', '\n')
     if name == 'mark.cpp':
+        # These arrays are populated up to the returned contact count.
+        # No payload outside the populated prefix escapes, and clip writes
+        # a fresh zeroed LSG before setting its fields for each result.
+        for decl in ('LSG aalsg[2][128]', 'int aaiposEmbed[2][64]',
+                     'LSG* aaplsgEmbed[2][64]', 'VSXP avsxp[64]',
+                     'LSG alsg[16]', 'SBI asbi[64]'):
+            old=decl+' = {};'
+            assert src.count(old)==1
+            src=src.replace(old,decl+';')
+        # There can be one embedded vertex per clipped edge, and
+        # one returned pointer per node in the 64-entry path search.
+        for before,after in [('aaiposEmbed[2][64]', 'aaiposEmbed[2][128]'),
+                             ('aaplsgEmbed[2][64]', 'aaplsgEmbed[2][128]'),
+                             ('LSG* aplsgOther[32] = {};', 'LSG* aplsgOther[64];'),
+                             ('FEP afep[64] = {};','FEP afep[64];'),
+                             ('@@local_0@@',
+                              'if (cfep < 64)\n            {\n                asurf[isurfNext].grfsurf |= 4;')]:
+            assert src.count(before)==1,before
+            src=src.replace(before,after)
+        # Separate sphere scratch from the root contact tree: they can
+        # both be live during a single traversal.
+        assert src.count('std::vector<BSP> abspTemp;')==src.count('abspTemp.resize(cbsp);')==1
+        src=src.replace('std::vector<BSP> abspTemp;', 'static std::vector<BSP> abspTemp;')
+        src=src.replace('abspTemp.resize(cbsp);','if(abspTemp.size()<size_t(cbsp))abspTemp.resize(cbsp);')
         # All game physics runs in RunGameFrame on the main thread. The
         # devkitPPC link map places the TLS guard, TLS vector, and start
         # of .sbss at the same address. Use ordinary BSS for the vector.

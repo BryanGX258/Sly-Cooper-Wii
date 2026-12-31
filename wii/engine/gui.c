@@ -30,6 +30,24 @@ void cane_gui_end(void){
  GX_SetZMode(1,GX_LEQUAL,1);
 }
 static inline u8 channel(float f){return f>=1.f?255:f>0.f?(u8)(255.f*f+.5f):0;}
+// Draw one transmitter's black distortion points with one GX primitive.
+// Input is {x,y,u,v} per point. Reproduce rect()'s two triangle order.
+void cane_tv_dots(const void* points,unsigned count,float side){
+ if(!count||count>57*5)return;
+ GX_SetTevOrder(GX_TEVSTAGE0,GX_TEXCOORDNULL,GX_TEXMAP_NULL,GX_COLOR0A0);
+ GX_SetTevOp(GX_TEVSTAGE0,GX_PASSCLR);
+ GX_Begin(GX_TRIANGLES,GX_VTXFMT1,6*count);
+ const u8* src=points;
+ for(unsigned i=0;i<count;++i,src+=16){
+  float p[2];memcpy(p,src,sizeof p);
+  float x=p[0]-side*.5f,y=p[1]-side*.5f,r=x+side,b=y+side;
+#define TV_DOT(X,Y,U,V) GX_Position2f32(X,Y); GX_Color1u32(0x000000ff); GX_TexCoord2f32(U,V)
+  TV_DOT(x,y,0,0);TV_DOT(r,y,1,0);TV_DOT(r,b,1,1);
+  TV_DOT(x,y,0,0);TV_DOT(r,b,1,1);TV_DOT(x,b,0,1);
+#undef TV_DOT
+ }
+ GX_End();
+}
 void cane_gui_triangles(unsigned tex,int point,const void *data,unsigned count){
  if(!count||count%3)return;
  if(tex){

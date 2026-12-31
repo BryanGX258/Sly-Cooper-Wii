@@ -42,7 +42,9 @@ void DrawDysh(RPL* r){
      float x1=sample<b.y?a.x+(sample-a.y)*ab:b.x+(sample-b.y)*bc;
      if(x1<x0)std::swap(x0,x1);
      if(x0>126.5f||x1<1.5f)continue;
-     int begin=int(ceilf(std::max(1.f,x0-.5f))),end=int(std::min(126.f,x1-.5f));
+     const float startX=std::max(1.f,x0-.5f);
+     int begin=int(startX),end=int(std::min(126.f,x1-.5f));
+     begin+=float(begin)<startX;
      if(end>=begin)memset(mask+128*y+begin,shade,end-begin+1);
     }
    }else{
@@ -82,9 +84,38 @@ void DrawCelBorder(RPLCEL* r){
  const auto* points=g.edgePoints.data();
  const size_t n=g.edgePoints.size();
  selectPoses(set,g);
- const auto* aliases=mapping(g);
+ unsigned unique;
+ const auto* aliases=mapping(g,unique);
  const bool skinned=set&&!g_fDisableSkin&&!set->boneMatrices.empty();
- for(size_t i=0;i+3<n;i+=4){
+ if(unique){
+  // Project each distinct edge point once, including rig and pose, then
+  // consume the original four-point adjacency order directly.
+  bool clipped=false;
+  for(unsigned i=0;i<unique;i++){
+   unsigned ix=aliases[n+i];
+   const auto& e=points[ix];
+   auto& dst=projected[i];
+   vec3 v=pose(vec3(e.position),nullptr,set,g,ix);
+   if(skinned)v=skin(v,nullptr,e.boneIndices,e.boneWeights,set);
+   dst.world=vec3(r->rocel.model*vec4(v,1));
+   vec4 q=g_pcm->matWorldToClip*vec4(dst.world,1);
+   dst.clipped=q.w<=0;
+   if(dst.clipped)clipped=true;
+   else dst.screen=vec2(q)/q.w;
+  }
+  for(unsigned i=0;i<n;i+=4){
+   const auto& a=projected[aliases[i]];
+   const auto& b=projected[aliases[i+1]];
+   const auto& c=projected[aliases[i+2]];
+   const auto& d=projected[aliases[i+3]];
+   if(clipped&&(a.clipped||b.clipped||c.clipped||d.clipped))continue;
+   const vec2 dir=b.screen-a.screen;
+   const auto cross=[](vec2 u,vec2 v){return u.x*v.y-u.y*v.x;};
+   if(cross(dir,c.screen-b.screen)*cross(d.screen-b.screen,dir)>0)continue;
+   pts.push_back({a.world,{},rgba,0});
+   pts.push_back({b.world,{},rgba,0});
+  }
+ }else for(size_t i=0;i+3<n;i+=4){
   vec3 w[4];vec2 screen[4];bool back=false;
   for(unsigned j=0;j<4;j++){
    const unsigned index=aliases?aliases[i+j]:i+j;

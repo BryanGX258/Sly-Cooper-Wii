@@ -17,8 +17,8 @@ def actor(s):
              '\t\tUpdateGlobset(&palo->globset, palo, dt);')
     s = once(s, 'HandleLoSpliceEvent(palo, 1, 1, &pvArgs);',
              'if (palo->pframe) HandleLoSpliceEvent(palo, 1, 1, &pvArgs);')
-    s = once(s, '@@local_6@@',
-             '@@local_5@@\n'
+    s = once(s, '@@local_10@@',
+             '@@local_9@@\n'
              '\tif (palo->globset.cglob <= 0) return;')
     a = s.index('void RenderAloAll(ALO* palo, CM* pcm, RO* pro)')
     b = s.index('void RenderAloSelf(', a)
@@ -27,7 +27,7 @@ def actor(s):
     # nothing when both arguments are the same object.
     body, n = re.subn(r'DupAloRo\(palo, pro(?:Orig)?, &ro\);', 'ensureOverride();', body)
     assert n == 5
-    body = once(body, '@@local_4@@', '''RO ro;
+    body = once(body, '@@local_8@@', '''RO ro;
     RO* proOrig = pro;
     auto ensureOverride = [&] {
         if (proOrig != &ro) {
@@ -97,10 +97,10 @@ def lights(s):
                     cache.m = plight->frustum;
                     const auto& m = cache.m;
                     const glm::vec4 w(m[0][3], m[1][3], m[2][3], m[3][3]);
-                    cache.count = 0@@local_3@@ glm::vec4 row(m[0][i], m[1][i], m[2][i], m[3][i]);
+                    cache.count = 0@@local_7@@ glm::vec4 row(m[0][i], m[1][i], m[2][i], m[3][i]);
                         for (int side = 0; side < 2; ++side) {
                             glm::vec4 q = side ? w-row : w+row;
-                            glm::vec3 n(q@@local_2@@
+                            glm::vec3 n(q@@local_6@@
                             n /= len;
                             cache.plane[cache.count++] = glm::vec4(n, q.w / len);
                         }
@@ -110,7 +110,7 @@ def lights(s):
                 bool inside = true;
                 for (unsigned i = 0; i < cache.count; ++i) {
                     const auto& plane = cache.plane[i];
-                    float dist = glm::dot(glm::vec3(plane), center) + plane.w@@local_1@@
+                    float dist = glm::dot(glm::vec3(plane), center) + plane.w@@local_5@@
                 ''' + s[b:]
     # Slot owners start in dlLight order. Check the prediction against
     # the live pointer and recover with the original search after changes.
@@ -118,7 +118,7 @@ def lights(s):
     b = s.index('const auto slotIt = ', a)
     c = s.index('if (idx >= MAX_LIGHTS', b)
     s = s[:a] + 'size_t next = 0;\n\t' + s[a:b] + '''if (next >= s_lightSlotOwners.size() || s_lightSlotOwners[next] != plight) {
-            auto it @@local_0@@it == s_lightSlotOwners.end()) continue;
+            auto it @@local_4@@it == s_lightSlotOwners.end()) continue;
             next = static_cast<size_t>(it - s_lightSlotOwners.begin());
         }
         const int idx = static_cast<int>(next++);
@@ -127,6 +127,130 @@ def lights(s):
 
 
 def apply(name, buf):
+    if name == 'cm.cpp':
+        s=buf.decode('utf-8-sig').replace('\r\n','\n')
+        # Reuse camera workspace, guarded even for a nested constraint.
+        # All active matrix elements are assigned before the finite checks.
+        a=s.index('std::vector<float> aag(csbi * csbi);')
+        b=s.index('for (int i = 0; i < csbi; ++i)',a)
+        return (s[:a]+'''struct CameraWork {
+        std::vector<float> matrix,input,output;
+        bool busy=false;
+    };
+    static CameraWork saved;
+    CameraWork fallback;
+    auto& store=saved.busy?fallback:saved;
+    store.busy=true;
+    struct Release {CameraWork& w; ~Release(){w.busy=false;}} release{store};
+    auto& aag=store.matrix;auto& ag=store.input;auto& agSoln=store.output;
+    aag.resize(csbi*csbi);ag.resize(csbi);agSoln.resize(csbi);
+
+    '''+s[b:]).encode()
+    if name == 'bbmark.cpp':
+        # The broad phase maintains a sorted axis. Only move a bound
+        # when it crosses the previous bound, keeping the strict test.
+        key = 'OBR obrMoving = aobr[iobr];'
+        return once(buf.decode('utf-8-sig'), key,
+                    'if (!(*aobr[iobr].ps < *aobr[iobr-1].ps)) continue;\n            ' + key).encode()
+    if name == 'dzg.cpp':
+        s = buf.decode('utf-8-sig').replace('\r\n','\n')
+        # Broadway scalar single-precision instructions round the result at
+        # each operation. The asm barriers keep the EE multiply and add
+        # separate even with contraction enabled elsewhere in the TU.
+        a = s.index('// Keep every solver intermediate')
+        b = s.index('    void AddScaledEe(',a)
+        s = s[:a] + '''float rounded;
+        asm volatile("frsp %0,%1" : "=f"(rounded) : "f"(value));
+        return rounded;
+    }
+
+    static inline float EeFiniteFloat(float v){
+        const float limit=(std::numeric_limits<float>::max)();
+        if(__builtin_expect(__builtin_fabsf(v)<=limit,1))return v;
+        return std::copysign(limit,v);
+    }
+
+''' + ''.join(f'''    static inline float Ee{op}(float x,float y){{
+        float z;
+        asm volatile("{inst} %0,%1,%2" : "=f"(z) : "f"(x),"f"(y));
+        return EeFiniteFloat(z);
+    }}
+''' for op,inst in [('Mul','fmuls'),('Add','fadds'),('Sub','fsubs')]) + s[b:]
+        # Keep only allocation capacities across solves. All scalar fields,
+        # list links and valid lengths are reset, including inactive entries.
+        s = once(s, '    *pdzg = {};', '''    pdzg->cdz=0;
+    pdzg->cdzPos=0;
+    pdzg->dlPos={};pdzg->dlZero={};pdzg->dlMax={};pdzg->dlUncat={};
+    pdzg->aagPos.clear();pdzg->aagPosCrout.clear();
+    pdzg->asdv.clear();pdzg->adsfPos.clear();
+    for(auto& d:pdzg->adz){
+        d.pxp=nullptr;d.f=glm::vec3(0.f);
+        d.aafxOwner[0].reset();d.aafxOwner[1].reset();
+        d.aafx[0]=d.aafx[1]=nullptr;
+        d.dzk=DZK_Normal;d.fMax=0;
+        d.sfMax=d.sf=d.sdv=d.dsdv=0;
+        d.mpipxpdv.clear();d.mpidzg.clear();
+        d.pdzOther=nullptr;d.dle={};
+    }''')
+        # The camera inequality solve is single-threaded and never calls
+        # gameplay callbacks. Keep only capacity. InitDzg resets all state.
+        s=once(s,'    DZG dzg;','''    static DZG saved;
+    DZG temporary;
+    DZG& dzg = c <= 64 ? saved : temporary;''')
+        # The active dimensions are initialized in EnforceDzgDz.
+        for arr in ('aagPos','aagPosCrout','asdv','adsfPos'):
+            size = 'cag' if arr.startswith('aag') else 'pdzg->cdzMax'
+            s = once(s, f'pdzg->{arr}.assign({size}, 0.0f);', f'pdzg->{arr}.reserve({size});')
+        s = once(s,'void FillDzgDz(','''// Common groups borrow scratch storage scoped to one solver call.
+extern FX* WiiGroupEffects(DZG*,unsigned,int);
+void FillDzgDz(''')
+        s = once(s,'''        @@local_3@@''','''        const unsigned index=2*unsigned(pdzForce-pdzg->adz.data())+ixpd;
+        pdzForce->aafx[ixpd]=WiiGroupEffects(pdzg,index,cpso);
+        if(!pdzForce->aafx[ixpd]){
+            @@local_2@@
+        }''')
+        return s.encode()
+    if name == 'solve.cpp':
+        s = buf.decode('utf-8-sig').replace('\r\n','\n')
+        s = once(s, 'std::array<int, 5> bucketOffsets{};', 'std::array<int, 6> bucketOffsets{};')
+        s = once(s, 'void SolveSwGroup(', '''namespace {
+struct WiiSolveScratch {
+    DZG group{};
+    std::vector<int> counts;
+    std::vector<std::vector<SO*>> storage;
+    std::vector<SO**> roots;
+};
+static WiiSolveScratch scratch;
+static bool solving;
+struct SolveLease {
+    bool borrow;
+    SolveLease(bool request):borrow(request&&!solving){if(borrow)solving=true;}
+    ~SolveLease(){if(borrow)solving=false;}
+};
+}
+FX* WiiGroupEffects(DZG* group,unsigned index,int count){
+    // Up to 16 contacts and 8 bodies per side. Large hierarchies, nested
+    // solves and SolveInequalities retain their original ownership.
+    static FX forces[64][8];
+    if(group!=&scratch.group||index>=64||count<=0||count>8)return nullptr;
+    std::fill_n(forces[index],count,FX{});
+    return forces[index];
+}
+
+void SolveSwGroup(''')
+        s = once(s, '''    @@local_1@@''','''    SolveLease lease(cpsoRoot<=16&&cpxp<=16);
+    WiiSolveScratch local;
+    auto& work=lease.borrow?scratch:local;
+    auto& acpso=work.counts;
+    auto& aapsoStorage=work.storage;
+    auto& aapso=work.roots;
+    acpso.assign(cpsoRoot,0);
+    if(aapsoStorage.size()<unsigned(cpsoRoot))aapsoStorage.resize(cpsoRoot);
+    aapso.assign(cpsoRoot,nullptr);''')
+        s = once(s, '@@local_0@@',
+                 'aapsoStorage[i].assign(std::max(48, CpsoRenumberSo(psoRoot)),nullptr);')
+        s = once(s, '    DZG dzg;', '    DZG& dzg=work.group;')
+        return s.encode()
     if name not in ('alo.cpp', 'render.cpp', 'light.cpp', 'ms.cpp'):
         return buf
     s = buf.decode('utf-8-sig').replace('\r\n', '\n')

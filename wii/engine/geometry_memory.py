@@ -5,6 +5,7 @@ enabling/disabling this patch. The loader fills vectors locally and transfers
 their allocations to the mesh, without a second vertex or index copy.
 """
 import re
+from pathlib import Path
 
 
 _HEADER = r"""
@@ -71,8 +72,15 @@ def apply(name, buf):
         s = once(s, "subglob.indices.resize(triangleCount);",
                  "std::vector<INDICE> decodedTriangles(triangleCount);")
         s = once(s, "INDICE& triangle : subglob.indices", "INDICE& triangle : decodedTriangles")
+        weld = Path(__file__).with_name("weld.inc").read_text(encoding="utf8")
+        sig = "void ReadWiiSubglob(SUBGLOB* dst,CBinaryInputStream* pbis)"
+        s = once(s, sig, weld + "\nstatic void readSubmesh(SUBGLOB* dst,CBinaryInputStream* pbis,bool rigid)")
+        s = once(s, "ReadWiiSubglob(&subglob,pbis);",
+                 "readSubmesh(&subglob,pbis,!glob.poseCount&&!glob.pwrbg);")
+        s = once(s, "void LoadGlobsetFromBrx(", sig + "{ readSubmesh(dst,pbis,false); }\n\nvoid LoadGlobsetFromBrx(")
         key = "subglob.indexCount=triangleCount*3u;"
-        s = once(s, key, "subglob.vertices = std::move(decodedVertices);\n"
+        s = once(s, key, "if(rigid){reuseRigidVertices(decodedVertices,decodedTriangles);if(!subglob.cibnd)orderRigid(decodedVertices,decodedTriangles);}\n"
+                 "    subglob.vertices = std::move(decodedVertices);\n"
                  "    subglob.indices = std::move(decodedTriangles);\n    " + key)
         pos = "            if (pglobset->aglob[i].asubglob.size() > 0)"
         for field in ("poseDpos", "poseDnormal"):

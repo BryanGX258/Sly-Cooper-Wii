@@ -1,0 +1,140 @@
+// The driver inserts the upstream reader, routing, Advance and reference
+// MixVoice implementations plus the real Wii MixVoice at the marker.
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+namespace testshim {
+using ::memcpy;
+inline bool isfinite(float x) { return __builtin_isfinite(x); }
+template <typename T> T min(T a, T b) { return a < b ? a : b; }
+template <typename T, unsigned N> struct array {
+    T a[N]{};
+    T* data() {return a;}
+    const T& operator[](size_t i) const {return a[i];}
+    T& operator[](size_t i) {return a[i];}
+};
+}
+using BYTE = uint8_t;
+using UINT32 = uint32_t;
+constexpr unsigned XAUDIO2_LOOP_INFINITE=255, XAUDIO2_END_OF_STREAM=64, WAVE_FORMAT_IEEE_FLOAT@@local_0@@
+struct WAVEFORMATEX { UINT32 nBlockAlign, wFormatTag, wBitsPerSample; };
+struct XAUDIO2_BUFFER {
+    UINT32 Flags, AudioBytes;
+    const BYTE* pAudioData;
+    UINT32 PlayBegin, PlayLength, LoopBegin, LoopLength, LoopCount;
+    void* pContext;
+};
+struct IXAudio2;
+struct IXAudio2Voice {
+    struct Send { IXAudio2Voice* destination; testshim::array<float,4> matrix; };
+    struct Levels { float volume; Send sends[4]; unsigned sendCount; };
+    IXAudio2* engine;
+    UINT32 channels, sampleRate;
+    void Route(const Levels&,float,float,unsigned,float*) const;
+};
+struct IXAudio2 { IXAudio2Voice* master; };
+struct IXAudio2SubmixVoice:IXAudio2Voice { testshim::array<float,2048> input; };
+struct Queue {
+    XAUDIO2_BUFFER data[8];
+    unsigned head=0, tail=0;
+    XAUDIO2_BUFFER& front() { return data[head]; }
+    void pop_front() { head++; }
+    bool empty() const {return head==tail;}
+};
+struct Log;
+struct IXAudio2SourceVoice:IXAudio2Voice {
+    WAVEFORMATEX format;
+    Queue queue;
+    uint64_t position,played;
+    UINT32 loopsLeft;
+    bool bufferStarted,dead;
+    Log* callback;
+};
+struct Log {
+    IXAudio2SourceVoice* voice;
+    unsigned action;
+    uint64_t hash=1;
+    bool changed=false;
+    void emit(unsigned kind,void* context) {
+        auto& v=*voice;
+        hash=hash*131+kind+uintptr_t(context)+v.position*13+v.played*101+v.loopsLeft;
+        if(changed)return;
+        if(action==kind){v.dead=true;changed=true;}
+        if(action==5&&kind==1){
+            v.queue.pop_front();v.played=0;
+            v.position=uint64_t(v.queue.front().PlayBegin)<<32;
+            v.loopsLeft=v.queue.front().LoopCount;v.bufferStarted=false;changed=true;
+        }
+        if(action==6&&kind==2){v.queue.data[v.queue.tail++]=v.queue.data[0];changed=true;}
+        if(action==7&&kind==1){v.queue.head=v.queue.tail;v.bufferStarted=false;changed=true;}
+    }
+    void OnBufferStart(void* c){emit(1,c);}
+    void OnBufferEnd(void* c){emit(2,c);}
+    void OnStreamEnd(){emit(3,nullptr);}
+    void OnLoopEnd(void* c){emit(4,c);}
+};
+// INSERT MIXER
+
+struct State {
+    IXAudio2 engine;
+    IXAudio2SourceVoice v;
+    IXAudio2Voice master;
+    IXAudio2SubmixVoice bus[2];
+    IXAudio2Voice::Levels levels;
+    float out[2048];
+    Log events;
+    void setup(unsigned ch,unsigned bits,unsigned count,unsigned action,unsigned loop,unsigned rate,const BYTE* samples){
+        v.engine=&engine;engine.master=&master;
+        v.channels=ch;v.sampleRate=rate;
+        v.format={ch*bits/8,1,bits};
+        for(unsigned i=0;i<3;i++)v.queue.data[i]={
+            XAUDIO2_END_OF_STREAM,(73+i*11)*v.format.nBlockAlign,samples,3+i,i==2?0u:37u,
+            6,9,i==0?loop:1u,reinterpret_cast<void*>(uintptr_t(i+1))};
+        v.queue.tail=3;
+        v.position=(uint64_t(3)<<32)+0x90000001;
+        v.loopsLeft=loop;
+        events.voice=&v;events.action=action;
+        v.callback=action==8?nullptr:&events;
+        levels.volume=.712f;levels.sendCount=count;
+        for(unsigned j=0;j<count;j++){
+            auto& send=levels.sends[j];
+            send.destination=(j==0||(j==1&&action==8))?&master:&bus[j%2];
+            for(int k=0;k<4;k++)send.matrix[k]=.14f*(j+1)-.52f*k;
+        }
+        for(auto& x:out)x=-.04f;
+    }
+    bool same(const State& b)const{
+        return !memcmp(out,b.out,sizeof(out))&&!memcmp(bus[0].input.a,b.bus[0].input.a,sizeof(out))
+            &&!memcmp(bus[1].input.a,b.bus[1].input.a,sizeof(out))&&events.hash==b.events.hash
+            &&v.position==b.v.position&&v.played==b.v.played&&v.loopsLeft==b.v.loopsLeft
+            &&v.bufferStarted==b.v.bufferStarted&&v.dead==b.v.dead
+            &&v.queue.head==b.v.queue.head&&v.queue.tail==b.v.queue.tail;
+    }
+};
+int main(){
+    BYTE data[1024];
+    for(unsigned j=0;j<sizeof(data);++j)data[j]=BYTE(7*j*j+157*j+13);
+    unsigned runs=0,passes=0;
+    const unsigned widths[]={8,16,24,32}, rates[]={11025,32000,44100,48000};
+    const float ratios[]={.1f,1.f,1.75f,12.75f};
+    const unsigned loops[]={0,3,255}, frames[]={0,1,2,7,64,45,1024};
+    for(unsigned ch=1;ch<=2;ch++)for(unsigned bits:widths)for(unsigned sends=0;sends<=4;sends++)
+    for(unsigned action=0;action<=8;action++)for(unsigned loop:loops)for(unsigned rate:rates)for(float ratio:ratios){
+        State a{},b{};
+        a.setup(ch,bits,sends,action,loop,rate,data);
+        b.setup(ch,bits,sends,action,loop,rate,data);
+        runs++;
+        for(unsigned n:frames){
+            if(bits==16){Reference<Pcm16>(a.v,a.levels,ratio,a.out,n);MixVoice<Pcm16>(b.v,b.levels,ratio,b.out,n);}
+            else {Reference<AnyPcm>(a.v,a.levels,ratio,a.out,n);MixVoice<AnyPcm>(b.v,b.levels,ratio,b.out,n);}
+            passes++;
+            if(!a.same(b)){
+                printf("Mismatch ch=%u bits=%u sends=%u action=%u loop=%u rate=%u ratio=%f n=%u\n",
+                    ch,bits,sends,action,loop,rate,ratio,n);
+                return 1;
+            }
+            if(a.v.dead||a.v.queue.empty())break;
+        }
+    }
+    printf("Exact host match in %u cases, %u mixing passes\n",runs,passes);
+}

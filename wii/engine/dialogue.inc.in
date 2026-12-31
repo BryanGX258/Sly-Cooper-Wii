@@ -1,0 +1,43 @@
+// Single-use read-ahead of large PAL dialogue, in the transition while
+// the world is silent. Generation checks, voice setup and playback stay
+// exclusively on the normal VAG request path. Protect against teardown
+// while a previous generation is finishing on the loader thread.
+static PendingVagLoad wiiDialogue;
+static void WiiDropDialogue(){
+    std::lock_guard<wii::mutex> lock(s_vagLoadMutex);
+    wiiDialogue=PendingVagLoad{};
+}
+static bool WiiTakeDialogue(PendingVagLoad& request){
+    std::lock_guard<wii::mutex> lock(s_vagLoadMutex);
+    if(request.generation!=s_vagLoadGeneration||wiiDialogue.path!=request.path||
+       wiiDialogue.pcm.empty())return false;
+    request.format=wiiDialogue.format;
+    request.pcm=std::move(wiiDialogue.pcm);
+    wiiDialogue.path.clear();
+    return true;
+}
+static void WiiWarmDialogue(){
+    WiiDropDialogue();
+    if(!FLocalizedContent()||file.empty()||wii_mem2_used()>44u*1024*1024)return;
+    // Hints taken from the local extraction. A hint never overrides the
+    // language resolver or a missing file. Only a regular PCM16 wave in
+    // this level's own Dialogs directory can occupy the optional slot.
+    static const char* const hints[]={WII_DIALOGUE_HINTS nullptr};
+    for(const char* hint:hints){
+        if(!hint)break;
+        auto path=ResolveNamedVag(hint);
+        if(path.empty())continue;
+        std::error_code error;
+        const auto bytes=std::filesystem::file_size(ModPath(path),error);
+        if(error||bytes<1500000u||bytes>2097152u)continue;
+        void* room=wii_bake_alloc(unsigned(bytes));
+        if(!room)break;
+        wii_free(room);
+        PendingVagLoad warm{};
+        std::ifstream in@@local_0@@in||WiiReadPcm16(in,warm.format,warm.pcm)!=1)continue;
+        warm.path=std::move(path);
+        std::lock_guard<wii::mutex> lock(s_vagLoadMutex);
+        wiiDialogue=std::move(warm);
+        break;
+    }
+}

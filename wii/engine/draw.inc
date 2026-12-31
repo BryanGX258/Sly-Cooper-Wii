@@ -39,6 +39,7 @@ static __attribute__((noinline)) vec3 blendBones(vec3 x,vec3* n,const glm::uvec4
  if(amount<=0)return x;
  return applyBones(x,n,a,b,c,d);
 }
+// paired influences
 static inline __attribute__((always_inline)) vec3 skin(vec3 x,vec3* n,const glm::uvec4& ids,vec4 w,const GLOBSET* set){
  if(!set||set->boneMatrices.empty()||g_fDisableSkin)return x;
  const unsigned count=set->boneMatrices.size();
@@ -57,7 +58,7 @@ static inline __attribute__((always_inline)) vec3 skin(vec3 x,vec3* n,const glm:
    return applyBones(x,n,column(0),column(1),column(2),column(3));
   }
  }
- return blendBones(x,n,ids,w,bones,count);
+ return blendLanes(x,n,ids,w,bones,count);
 }
 // Most morph weights are zero. Snapshot their nonzero indices once
 // per draw, retaining the source order and current weights. A large
@@ -103,6 +104,7 @@ static inline vec3 pose(vec3 p,vec3* n,const GLOBSET* set,const GLOB& g,unsigned
 // fast byte stores
 static float fogNear2, fogOffset, fogScale, fogMax;
 static unsigned fogRevision,viewAtmosphere;
+static void updatePairFog();
 static void setupFog(){
  static vec3 eye;
  static float alpha;
@@ -122,6 +124,7 @@ static void setupFog(){
   fogNear2=a*a;fogOffset=offset;fogScale=scale;fogMax=g_pcm->uFogMax;
   if(!++fogRevision)++fogRevision;
  }
+ updatePairFog();
 }
 static inline __attribute__((always_inline)) float fog(vec3 pos,const RO& op){
  vec3 delta=g_pcm->pos-pos;float zz=glm::dot(delta,delta);
@@ -130,61 +133,119 @@ static inline __attribute__((always_inline)) float fog(vec3 pos,const RO& op){
  float t=(g_fogType==1?fogOffset-inv:zz*inv-fogOffset)*fogScale;
  return clamp01(clamp01(t)*fogMax*(op.uFog>=.001f?op.uFog:1.f)*g_pcm->rgbaFog.a);
 }
-struct LocalLight{const LIGHTBLK* l;vec3 dir;float range2,weight;bool local;};
+struct LocalLight{
+ const LIGHTBLK* l;vec3 dir;float range2,weight;bool local;
+ // Decode once per draw. Positional lights in the graveyard usually
+ // affect the shadow and midtone coefficients only.
+ unsigned char positional,highlight;
+};
 static LocalLight nearLights[2*MAX_LIGHTS+1];
 static int nNear;
-// Return whether an active dynamic light actually reaches these bounds.
-// A moving light elsewhere in the same zone must not disable every cache hit.
-static bool gather(const RO& op,const vec3& low,const vec3& high,bool dynamicOnly=false){
- nNear=0;
- auto consider=[&](const LIGHTBLK& l){
-  if(op.fDynamic==1&&!g_ptvDrawContext && op.trlk==TRLK_Dynamic){
-   // Dynamic actors use their centre and object-local normals. Evaluate
-   // the light attenuation only once per batch, as in glob.vert.
-   if(l.fExcludeDynamicObjects)return;
-   vec3 dir(l.dir);float k=1;
-   if(l.lightk==LIGHTK_Position){
-    dir=vec3(l.pos)-vec3(op.posCenter);
-    float d=glm::dot(dir,dir);if(d<=1.e-8f)return;
-    k=sat(l.constant+l.invDst*invlength(d));
-   }else if(l.lightk>=LIGHTK_Frustrum){
-    vec4 h=l.matFrustrum*vec4(vec3(op.posCenter),1);
-    if(h.w<=0||fabsf(h.x)>h.w||fabsf(h.y)>h.w||fabsf(h.z)>h.w)return;
-    vec2 q=glm::abs(vec2(h)/h.w);
-    auto f=glm::clamp(l.falloffScale*vec4(q,glm::dot(q,q),h.w)+l.falloffBias,vec4(0),vec4(1));
-    k=f.x*f.y*f.z*f.w;
-   }
-   if(k>0)nearLights[nNear++]={&l,normal(glm::transpose(glm::mat3(op.model))*dir),0,k,true};
-   return;
-  }
-  if(l.fExcludeDynamicObjects&&op.fDynamic&&!g_ptvDrawContext)return;
-  float range2=1.e36f;
-  if(l.lightk==LIGHTK_Position&&l.constant<0.f&&l.invDst>0.f){
-   float radius=-l.invDst/l.constant;
-   range2=radius*radius*1.00001f;
-   vec3 p(l.pos);vec3 d=p-glm::clamp(p,low,high);
-   if(glm::dot(d,d)>range2)return;
-  }else if(l.lightk>=LIGHTK_Frustrum){
-   vec3 c=(low+high)*.5f,e=(high-low)*.5f;
-   const auto& m=l.matFrustrum;vec4 h=m*vec4(c,1);
-   vec4 pad=glm::abs(m[0])*e.x+glm::abs(m[1])*e.y+glm::abs(m[2])*e.z;
-   float w=h.w+pad.w+.001f;
-   if(w<0||fabsf(h.x)>w+pad.x||fabsf(h.y)>w+pad.y||fabsf(h.z)>w+pad.z)return;
-  }
-  nearLights[nNear++]={&l,normal(vec3(l.dir)),range2,1,false};
- };
- if(g_ptvDrawContext){consider(wiiTvLights[g_ptvDrawContext==&g_tvRight?1:0]);return true;}
- else{
-  if(!dynamicOnly)for(int i=0;i<activeLights.numStaticLights;i++){
-   unsigned ix=activeLights.staticLightIndices[i];if(ix<lightBlk.size())consider(lightBlk[ix]);
-  }
-  const int before=nNear;
-  if(op.fDynamicLight||op.trlk==TRLK_Dynamic)for(int i=0;i<activeLights.numDynamicLights;i++){
-   unsigned ix=activeLights.dynamicLightIndices[i];if(ix<lightBlk.size())consider(lightBlk[ix]);
-   if(dynamicOnly&&nNear!=before)return true;
-  }
-  return nNear!=before;
+// PrepareSwLights has just rebuilt the dynamic packets and selected the
+// current zone. Keep both ordered ranges strictly local to this view.
+// xyz holds the point position or a normalized world direction. Actors
+// still use the unnormalized source direction and their own model matrix.
+struct ViewLight{
+ const LIGHTBLK* l;
+ vec3 xyz;
+ float range2;
+ unsigned char bounded,positional,projector,highlight;
+};
+static ViewLight viewLights[MAX_LIGHTS*2];
+static unsigned staticEnd,lightsEnd;
+static inline ViewLight prepareLight(const LIGHTBLK& l){
+ bool point=l.lightk==LIGHTK_Position;
+ bool bounded=point&&l.constant<0.f&&l.invDst>0.f;
+ float range2=1.e36f;
+ if(bounded){
+  float radius=-l.invDst/l.constant;
+  range2=radius*radius*1.00001f;
  }
+ return {&l,point?vec3(l.pos):normal(vec3(l.dir)),range2,
+         (unsigned char)bounded,(unsigned char)point,(unsigned char)(l.lightk>=LIGHTK_Frustrum),
+         (unsigned char)(l.ru.z!=0||l.du.z!=0)};
+}
+static void prepareViewLights(){
+ lightsEnd=0;
+ auto append=[](int count,const int* indices){
+  for(int i=0;i<count;i++){
+   unsigned ix=indices[i];
+   if(ix<lightBlk.size())viewLights[lightsEnd++]=prepareLight(lightBlk[ix]);
+  }
+ };
+ append(activeLights.numStaticLights,activeLights.staticLightIndices);
+ staticEnd=lightsEnd;
+ append(activeLights.numDynamicLights,activeLights.dynamicLightIndices);
+}
+static inline bool reaches(const ViewLight& v,const vec3& low,const vec3& high){
+ if(v.bounded){
+  vec3 d;
+  for(unsigned j=0;j<3;j++){
+   float a=v.xyz[j];
+   d[j]=a-smaller(bigger(a,low[j]),high[j]);
+  }
+  if(glm::dot(d,d)>v.range2)return false;
+ }else if(v.projector){
+  vec3 c=(low+high)*.5f,e=(high-low)*.5f;
+  const auto& m=v.l->matFrustrum;vec4 h=m*vec4(c,1);
+  vec4 pad=glm::abs(m[0])*e.x+glm::abs(m[1])*e.y+glm::abs(m[2])*e.z;
+  float w=h.w+pad.w+.001f;
+  if(w<0||fabsf(h.x)>w+pad.x||fabsf(h.y)>w+pad.y||fabsf(h.z)>w+pad.z)return false;
+ }
+ return true;
+}
+static inline void appendWorld(const ViewLight& v){
+ nearLights[nNear++]={v.l,v.positional?vec3(0):v.xyz,v.range2,1,false,v.positional,v.highlight};
+}
+static void appendActor(const ViewLight& v,const RO& op){
+ const LIGHTBLK& l=*v.l;
+ vec3 dir(l.dir);float k=1;
+ if(v.positional){
+  dir=v.xyz-vec3(op.posCenter);
+  float d=glm::dot(dir,dir);if(d<=1.e-8f)return;
+  k=sat(l.constant+l.invDst*invlength(d));
+ }else if(v.projector){
+  vec4 h=l.matFrustrum*vec4(vec3(op.posCenter),1);
+  if(h.w<=0||fabsf(h.x)>h.w||fabsf(h.y)>h.w||fabsf(h.z)>h.w)return;
+  vec2 q=glm::abs(vec2(h)/h.w);
+  auto f=glm::clamp(l.falloffScale*vec4(q,glm::dot(q,q),h.w)+l.falloffBias,vec4(0),vec4(1));
+  k=f.x*f.y*f.z*f.w;
+ }
+ if(k>0)nearLights[nNear++]={&l,normal(glm::transpose(glm::mat3(op.model))*dir),0,k,true,0,v.highlight};
+}
+// Submeshes of one local actor share the same centre, model matrix and
+// light flags. Any different query invalidates this reuse immediately.
+static const RO* localOwner;
+static bool localDynamic;
+// A cache hit only needs to know if a dynamic light reaches this AABB.
+static bool gather(const RO& op,const vec3& low,const vec3& high,bool dynamicOnly=false){
+ if(localOwner==&op&&!dynamicOnly&&!g_ptvDrawContext)return localDynamic;
+ localOwner=nullptr;
+ nNear=0;
+ if(g_ptvDrawContext){
+  auto v=prepareLight(wiiTvLights[g_ptvDrawContext==&g_tvRight?1:0]);
+  if(reaches(v,low,high))appendWorld(v);
+  return true;
+ }
+ const bool local=op.fDynamic==1&&op.trlk==TRLK_Dynamic;
+ unsigned end=op.fDynamicLight||op.trlk==TRLK_Dynamic?lightsEnd:staticEnd;
+ bool dynamic=false;
+ for(unsigned i=dynamicOnly?staticEnd:0;i<end;i++){
+  const auto& v=viewLights[i];
+  if(op.fDynamic&&v.l->fExcludeDynamicObjects)continue;
+  if(local){
+   int before=nNear;
+   appendActor(v,op);
+   if(nNear==before)continue;
+  }else{
+   if(!reaches(v,low,high))continue;
+   appendWorld(v);
+  }
+  if(dynamicOnly)return true;
+  if(i>=staticEnd)dynamic=true;
+ }
+ if(local&&!dynamicOnly){localOwner=&op;localDynamic=dynamic;}
+ return dynamic;
 }
 // paired calculations
 static void illuminate(Point& dst,vec3 n,vec4 base,float self,const RO& op,float mist){
@@ -220,24 +281,24 @@ static void illuminate(Point& dst,vec3 n,vec4 base,float self,const RO& op,float
  writeRgba(dst.spec,rgb.x,rgb.y,rgb.z,mist);
 }
 static __attribute__((noinline)) void lightMesh(Point* __restrict__ dest,const vec3* __restrict__ norm,
- const VERTICE* __restrict__ verts,unsigned count,float self,const RO& op,bool useFog){
+ const VERTICE* __restrict__ verts,unsigned count,float self,const RO& op,bool useFog,bool flat,bool lanes){
  unsigned j=0;
  if(count>=10){
   bool paired=true;
   for(int i=0;i<nNear;i++)if(!nearLights[i].local&&nearLights[i].l->lightk>=LIGHTK_Frustrum){paired=false;break;}
   if(paired){
-   shadePairs(dest,norm,verts,count/2,self,op,useFog);
+   shadePairs(dest,norm,verts,count/2,self,op,useFog,flat,lanes);
    j=count&~1u;
   }
  }
  for(;j<count;j++){
   auto& p=dest[j];float f=useFog?fog(p.pos,op):0;
-  illuminate(p,norm[j],verts[j].color,self,op,f);
+  illuminate(p,readNormal(norm,j,count,lanes),verts[j].color,self,op,f);
  }
 }
 static std::vector<Point> pts,projPts;
-// cane_batch writes directly to the GX FIFO. It consumes this span before
-// returning, including both passes of translucent geometry and its shadows.
+// Temporary vertices are always sent by value. Static page data remains
+// valid through the frame fence, including both translucent passes.
 static const Point* drawPoints;
 static int zWrite,zTest,blend,cutoff;
 static unsigned diffuse,ambient,specular,atmosphere;
@@ -245,7 +306,12 @@ static const INDICE* faces;
 // static lighting cache
 static void draw(unsigned first,unsigned n,int mode,int z,int cutoff){
  cane_pass(diffuse,ambient,specular,mode,z,zTest,cutoff,atmosphere,0);
- cane_batch(drawPoints,faces+first/3,n,0);
+ if(indexed&&n>=36){
+  auto& b=*indexed;
+  Point* base=&b==&streamBatch?b.first:(b.page?pages[b.page-1]:baked);
+  cane_indexed(base,unsigned(b.first-base),faces+first/3,n,b.dirty?b.count:0);
+  b.dirty=false;pageInFlight=true;b.submitted=queuedFrame=g_cframe;
+ }else cane_batch(drawPoints,faces+first/3,n,0);
 }
 static void shadows(const SUBGLOB& s,const RPL& r){
  const auto& o=r.ro;
@@ -300,26 +366,52 @@ static void part(RPL& r,const SUBGLOB& s,const GLOBSET* set){
  bool localLight=o.fDynamic==1&&!g_ptvDrawContext&&o.trlk==TRLK_Dynamic;
  atmosphere=g_ptvDrawContext?0:viewAtmosphere;
  static std::vector<vec3> normals;bool lit=ambient&&specular;
- auto* saved=lit?lookup(s,g,o):nullptr;
- auto state=hit(saved,s,o,scroll);
+ // An unlit rigid colour stream can also reuse its world coordinates.
+ // Keep volume colour, partially loaded light maps and animation out.
+ bool plain=!volume&&mat.shdk!=SHDK_ThreeWay;
+ auto* saved=(lit||plain)?lookup(s,g,o):nullptr;
+ bool streaming=false;
+ // A different instance must not rewrite storage still in use by GX.
+ // Fall back to the ordinary frame stream instead of forcing a GPU fence.
+ if(!lit&&saved&&saved->src&&pageInFlight&&queuedFrame==unsigned(g_cframe)&&
+    saved->submitted==queuedFrame && (saved->lit||saved->hidden||
+    saved->count!=s.vertices.size()||saved->darken!=o.darken||saved->alpha!=o.uAlpha||
+    saved->du!=scroll.x||saved->dv!=scroll.y||saved->uFog!=o.uFog||
+    saved->fogId!=(atmosphere?fogRevision:0)||!sameMatrix(saved->model,o.model)))
+  saved=nullptr;
+ auto state=hit(saved,s,o,scroll,lit);
  if(state==BatchState::Outside)return;
  if(state==BatchState::Miss){
+ beforeWrite(saved);
  vec3 low(1e36f),high(-1e36f);
  if(lit&&normals.size()<s.vertices.size())normals.resize(s.vertices.size());
- // Cached points have already been sent by value to the GX FIFO.
- // Refill their previous allocation in place on a transform change.
- // Mark it unavailable until all light, view and model checks succeed.
+ // beforeWrite has fenced any outstanding indexed read of this slot.
+ // Refill in place, but keep the entry hidden until all checks succeed.
  Point* output;
+ bool keepUV=false;
  if(saved&&saved->src&&saved->first&&saved->count==s.vertices.size()){
+  keepUV=!saved->hidden && saved->du==scroll.x && saved->dv==scroll.y;
   saved->hidden=true;
   output=saved->first;
+ }else if(!saved && (output=transient(s))){
+  streaming=true;
  }else{
   if(pts.size()<s.vertices.size())pts.resize(s.vertices.size());
   output=pts.data();
  }
+ bool lanes=false;
+ unsigned workCount=s.vertices.size();
+ const unsigned char* runs=nullptr;
  if(lit&&!s.cibnd&&!activePoses&&!o.warpType){
+  if(saved&&saved->src&&saved->first&&saved->count==workCount&&!localLight){
+   if(!saved->planned)planRigid(*saved,s.vertices.data());
+   if(saved->unique){
+    workCount=saved->unique;
+    runs=planData+saved->aliasAt;
+   }
+  }
   auto xf=localLight?rigid<true>:rigid<false>;
-  xf(output,normals.data(),s.vertices.data(),s.vertices.size(),o.model,scroll,low,high);
+  lanes=xf(output,normals.data(),s.vertices.data(),workCount,o.model,scroll,low,high,keepUV,runs);
  }else for(unsigned j=0;j<s.vertices.size();j++){
   const auto& v=s.vertices[j];auto& p=output[j];unsigned vid=s.baseVertex+j;
   vec3 n=v.normal;
@@ -337,6 +429,7 @@ static void part(RPL& r,const SUBGLOB& s,const GLOBSET* set){
    else{normals[j]=normal(glm::mat3(o.model)*n);low=glm::min(low,p.pos);high=glm::max(high,p.pos);}
   }
   else{
+   if(saved){low=glm::min(low,p.pos);high=glm::max(high,p.pos);}
    float f=atmosphere?fog(p.pos,o):0;
    vec4 color=v.color;
    if(volume)p.color=volumeColor;
@@ -347,21 +440,27 @@ static void part(RPL& r,const SUBGLOB& s,const GLOBSET* set){
  if(lit){
   if(saved&&outsideView(low,high)){
    if(!saved->src){saved->first=nullptr;saved->src=s.vertices.data();saved->model=o.model;
-    saved->count=s.vertices.size();saved->low=low;saved->high=high;saved->hidden=true;}
+    saved->count=s.vertices.size();saved->low=low;saved->high=high;saved->lit=true;saved->hidden=true;}
    return;
   }
   if(gather(o,low,high))saved=nullptr;
-  lightMesh(output,normals.data(),s.vertices.data(),s.vertices.size(),s.unSelfIllum,o,atmosphere!=0);
+  bool flat=saved && saved->src && saved->first && saved->count==s.vertices.size() && saved->flatColor;
+  lightMesh(output,normals.data(),s.vertices.data(),workCount,s.unSelfIllum,o,atmosphere!=0,flat,lanes);
+  if(workCount<s.vertices.size())
+   fillSeams(output,s.vertices.data(),workCount,s.vertices.size(),runs+workCount/2,scroll,keepUV);
  }
  drawPoints=output;
- remember(saved,s,o,scroll,low,high);
+ remember(saved,s,o,scroll,low,high,lit);
  }
+ indexed=saved&&saved->src&&!saved->hidden&&saved->first&&saved->count==s.vertices.size()?saved:nullptr;
+ if(streaming)indexed=&streamBatch;
  faces=s.indices.data();
  int old=blend;
  if(volume)blend=(mat.grfshd&1)?2:1;
  else if(r.rp==RP_Translucent)blend=mat.grfshd==2||mat.grfshd==6?1:2;
  auto fn=g.PFNDRAW?g.PFNDRAW:DrawSubGlob;
  fn(0,0,s.indices.size()*3);
+ indexed=nullptr;
  shadows(s,r);blend=old;
 }
 }
@@ -377,6 +476,7 @@ void DrawMurkFill(int,int first,int n){gxdraw::draw(first,n,1,0,0);}
 void DrawGlob(RPL* p){
  if(!p||!p->pglob||!g_pcm)return;
  gxdraw::openView();
+ gxdraw::localOwner=nullptr;
  gxdraw::selectPoses(p->palo?&p->palo->globset:nullptr,*p->pglob);
  for(const auto& s:p->pglob->asubglob)gxdraw::part(*p,s,p->palo?&p->palo->globset:nullptr);
  // A queued relight completes here, as in the original DrawGlob. Subsequent

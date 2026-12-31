@@ -1,0 +1,77 @@
+@@local_3@@
+    unsigned f = 0;
+    while (f < frames)
+    {
+        // All state visible to callbacks is committed before Advance.
+        if (!Advance(v)) return@@local_2@@v.queue.front()@@local_1@@
+
+        // The callback can flush and replace the queue. In that case the
+        // previous mixer consumes exactly one frame before testing Start again.
+        @@local_0@@ bool looping = v.loopsLeft != 0;
+        const UINT32 end = looping ? r.loopEnd : r.end;
+        const UINT32 lastNext = looping ? r.loopBegin : r.end - 1;
+        const unsigned until = v.bufferStarted ? frames : f + 1;
+        const unsigned first = f;
+        uint64_t pos = v.position;
+        const BYTE* const data = cur.pAudioData;
+
+        // No callbacks or changes of buffer inside a span. The caller holds
+        // the engine lock, and levels is the same snapshot for the entire pass.
+        auto output = [&](unsigned i) {
+            auto* dest = levels.sends[i].destination;
+            return dest == v.engine->master ? master : static_cast<IXAudio2SubmixVoice*>(dest)->input.data();
+        };
+        auto mix = [&]<bool Mono, unsigned Sends>() {
+            float* const a = Sends ? output(0) : nullptr;
+            float* const b = Sends == 2 ? output(1) : nullptr;
+            const auto& ma = levels.sends[0].matrix;
+            const auto& mb = levels.sends[1].matrix;
+            do
+            {
+                const UINT32 i0 = UINT32(pos >> 32);
+                const UINT32 i1 = i0 + 1 < end ? i0 + 1 : lastNext;
+                const float t = float(uint32_t(pos)) * float(1.0 / kFixed);
+                auto sample = [&](UINT32 c) {
+                    const float x = Reader::Read(v.format, data, i0, c);
+                    const float y = Reader::Read(v.format, data, i1, c);
+                    return (x + (y - x) * t) * levels.volume;
+                };
+                const float l = sample(0);
+                const float right = Mono ? 0.0f : sample(1);
+                const size_t j = size_t(f) * 2;
+                if constexpr (Sends == 0)
+                    v.Route(levels, l, right, f, master);
+                else if constexpr (Mono)
+                {
+                    a[j] += l * ma[0];
+                    a[j + 1] += l * ma[1];
+                    // Keep the original accumulation order for aliased sends.
+                    if constexpr (Sends == 2)
+                    {
+                        b[j] += l * mb[0];
+                        b[j + 1] += l * mb[1];
+                    }
+                }
+                else
+                {
+                    a[j] += l * ma[0] + right * ma[1];
+                    a[j + 1] += l * ma[2] + right * ma[3];
+                }
+                pos += step;
+                ++f;
+            } while (f < until && UINT32(pos >> 32) < end);
+        };
+        if (channels == 1)
+        {
+            if (levels.sendCount == 1) mix.template operator()<true, 1>();
+            else if (levels.sendCount == 2) mix.template operator()<true, 2>();
+            else mix.template operator()<true, 0>();
+        }
+        else if (levels.sendCount == 1) mix.template operator()<false, 1>();
+        else mix.template operator()<false, 0>();
+        v.position = pos;
+        v.played += step * (f - first);
+    }
+    Advance(v);
+}
+

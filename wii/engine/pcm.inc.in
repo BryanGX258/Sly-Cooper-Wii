@@ -1,0 +1,60 @@
+// Extracted dialogue is a single PCM16 block. Convert in the destination
+// buffer so that the worker never grows a second vector a byte at a time.
+static inline __attribute__((always_inline)) void WiiSwapPcm16(uint8_t* bytes,size_t count){
+ size_t i=0;
+ for(; i+4<=count; i+=4){
+  uint32_t x;
+  std::memcpy(&x,bytes+i,4);
+  x=__builtin_bswap32(x);
+  x=(x<<16)|(x>>16);
+  std::memcpy(bytes+i,&x,4);
+ }
+ if(i+2<=count)std::swap(bytes[i],bytes[i+1]);
+}
+
+static bool WiiReadBytes(std::ifstream& input,std::vector<uint8_t>& bytes){
+ input.clear();
+ input.seekg(0,std::ios::end);
+ const auto size=static_cast<std::streamoff>(input.tellg());
+ if(size<0||size>static_cast<std::streamoff>(bytes.max_size()))return false;
+ input.seekg(0,std::ios::beg);
+ if(!input)return false;
+ bytes.resize(static_cast<size_t>(size));
+ if(!bytes.empty()&&!input.read(reinterpret_cast<char*>(bytes.data()),size)){
+  bytes.clear();return false;
+ }
+ return true;
+}
+
+// 1 = complete, 0 = use the general RIFF parser, -1 = short read.
+static __attribute__((optimize("O3"))) int WiiReadPcm16(std::ifstream& input@@local_0@@
+ uint8_t h[44];
+ if(!input.read(reinterpret_cast<char*>(h),sizeof h)||
+    std::memcmp(h,"RIFF",4)||std::memcmp(h+8,"WAVEfmt ",8)||
+    std::memcmp(h+36,"data",4))return 0;
+ uint32_t riff,chunk,n;
+ wii::le(riff,h+4); wii::le(chunk,h+16); wii::le(n,h+40);
+ if(chunk!=16 || n==0 || n>0x7fffffc0u || n+36!=riff)return 0;
+ SoundWaveFormat out{};
+ wii::le(out.formatTag,h+20);wii::le(out.channels,h+22);
+ wii::le(out.samplesPerSec,h+24);wii::le(out.avgBytesPerSec,h+28);
+ wii::le(out.blockAlign,h+32);wii::le(out.bitsPerSample,h+34);
+ if(out.formatTag!=1||out.channels<1||out.channels>XAUDIO2_MAX_AUDIO_CHANNELS||
+    out.samplesPerSec<XAUDIO2_MIN_SAMPLE_RATE||out.samplesPerSec>XAUDIO2_MAX_SAMPLE_RATE||
+    out.bitsPerSample!=16||out.blockAlign!=2*out.channels||
+    out.avgBytesPerSec!=out.samplesPerSec*out.blockAlign||n%out.blockAlign)return 0;
+ input.seekg(0,std::ios::end);
+ if(input.tellg()!=std::streampos(n+44u))return 0;
+ input.seekg(44,std::ios::beg);
+ pcm.resize(n);
+ constexpr size_t block=32768;
+ for(size_t j=0;j<n;j+=block){
+  const size_t count=std::min(block,size_t(n-j));
+  if(!input.read(reinterpret_cast<char*>(pcm.data()+j),count)){
+   pcm.clear();return -1;
+  }
+  WiiSwapPcm16(pcm.data()+j,count);
+ }
+ format=out;
+ return 1;
+}

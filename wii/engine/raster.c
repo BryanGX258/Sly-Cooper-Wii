@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 extern int gx_bind(unsigned,unsigned);
+extern int gx_repoint(unsigned,unsigned,unsigned);
 extern void cane_mesh_begin(const float*);
 typedef struct {float x,y,z,u,v;u32 surface,spec;} RasterPoint;
 static unsigned char masks[8][128*128] ATTRIBUTE_ALIGN(32);
@@ -30,11 +31,49 @@ void cane_blend(int mode){
 }
 static int lastMix,lastFog,lastMode,lastDepth,lastCutoff;
 static unsigned lastTex[3];
+static int usingIndex;
+static RasterPoint *arrayBase;
+static void selectIndices(int indexed){
+ if(usingIndex==indexed)return;
+ usingIndex=indexed;
+ unsigned mode=indexed?GX_INDEX16:GX_DIRECT;
+ GX_SetVtxDesc(GX_VA_POS,mode);GX_SetVtxDesc(GX_VA_CLR0,mode);
+ GX_SetVtxDesc(GX_VA_CLR1,mode);GX_SetVtxDesc(GX_VA_TEX0,mode);
+}
+#include "gxlist.inc"
+void cane_page_start(void){begin_index_lists();GX_InvVtxCache();}
+// Pages live through GX_DrawDone. Bind the four arrays once per page,
+// then supply four identical indices for each vertex in the original order.
+void cane_indexed(RasterPoint* page,unsigned start,const u16* ix,unsigned n,unsigned dirty){
+ if(dirty){
+  // Adjacent 28-byte vertex arrays can share a cache line.
+  DCStoreRange(page+start,dirty*sizeof(RasterPoint));
+  GX_InvVtxCache();
+ }
+ selectIndices(1);
+ if(arrayBase!=page){
+  arrayBase=page;
+  GX_SetArray(GX_VA_POS,&page->x,sizeof(RasterPoint));
+  GX_SetArray(GX_VA_CLR0,&page->surface,sizeof(RasterPoint));
+  GX_SetArray(GX_VA_CLR1,&page->spec,sizeof(RasterPoint));
+  GX_SetArray(GX_VA_TEX0,&page->u,sizeof(RasterPoint));
+ }
+ if(emit_index_list(ix,start,n))return;
+ while(n){
+  unsigned count=n>65535?65535:n;
+  GX_Begin(GX_TRIANGLES,2,count);
+  for(unsigned i=0;i<count;++i){
+   unsigned v=(start+*ix++)*0x10001u;
+   wgPipe->U32=v;wgPipe->U32=v;
+  }
+  GX_End();n-=count;
+ }
+}
 void cane_view(const float *proj,const float *view){
  lastMix=lastFog=lastMode=lastDepth=-1;
  lastCutoff=INT_MIN;
  memset(lastTex,0,sizeof(lastTex));
- cane_mesh_begin(proj);
+ cane_mesh_begin(proj);usingIndex=0;arrayBase=NULL;
  Mtx v;
  for(int i=0;i<3;i++)for(int j=0;j<4;j++)v[i][j]=view[j*4+i];
  GX_LoadPosMtxImm(v,GX_PNMTX0);
@@ -50,7 +89,7 @@ void cane_view(const float *proj,const float *view){
 static int slotBind(unsigned id,unsigned slot){
  if(id==0)return 0;
  if(lastTex[slot]==id)return 1;
- if(!bind(id,slot))return 0;
+ if(!gx_repoint(lastTex[slot],id,slot)&&!bind(id,slot))return 0;
  lastTex[slot]=id;return 1;
 }
 static void stage(int i,int map,int channel,int swap,int op){
@@ -125,6 +164,7 @@ static inline __attribute__((always_inline)) void emitPoint(const RasterPoint* a
 #endif
 }
 void cane_batch(const RasterPoint* p,const unsigned short* ix,unsigned n,int kind){
+ selectIndices(0);
  int prim=kind==1?GX_LINES:kind==2?GX_TRIANGLESTRIP:GX_TRIANGLES;
  while(n){
   unsigned count=n>65535?(kind?65534:65535):n;
@@ -150,6 +190,7 @@ void cane_batch(const RasterPoint* p,const unsigned short* ix,unsigned n,int kin
  }
 }
 void cane_restore(void){
+ selectIndices(0);
  GX_SetTevSwapMode(0,0,0);GX_SetNumTevStages(1);
  GX_SetZCompLoc(1);GX_SetZMode(1,GX_LEQUAL,1);GX_SetAlphaCompare(GX_ALWAYS,0,GX_AOP_AND,GX_ALWAYS,0);
  cane_blend(0);

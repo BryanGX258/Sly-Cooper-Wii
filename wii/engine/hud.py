@@ -69,7 +69,20 @@ static void KeyholeTriangles(const KEYHOLE* k,const KS& ks,const glm::mat4& m,gl
   span(210,223,'    hud::begin();')
   line(257,'    hud::end();')
  if f=='binoc':
-  span(13,92,'    std::vector<glm::vec2> bgBand, outlineBand;')
+  # Measure the same labels DrawBinocCompass draws. Treating the array
+  # slot itself as a string made the width depend on linker addresses.
+  bad='DxFromPchz((char*)&g_aachzPoints[i])'
+  assert src.count(bad)==1
+  src,n=re.subn(r'\(char\*\)&?g_aachzPoints\[([^\]]+)\]',r'(char*)WiiCompassLabel(\1)',src)
+  assert n==8
+  rows=src.splitlines()
+  span(13,92,'''    std::vector<glm::vec2> bgBand, outlineBand;
+    // PAL uses the eight PLOC entries immediately preceding Move and Zoom.
+    // Resolve each label from the loaded level, never retain the pointers.
+    static const char* WiiCompassLabel(unsigned i){
+        const char* name=FLocalizedText()?ContentLocalizedText(71+i):nullptr;
+        return name&&*name?name:g_aachzPoints[i];
+    }''')
   line(144,'''    void DrawBinocMaskGeometry(const std::vector<glm::vec2>& pos,
         const std::vector<uint16_t>& indices,const std::vector<glm::vec4>* colors)''')
   line(154)
@@ -113,7 +126,7 @@ static void KeyholeTriangles(const KEYHOLE* k,const KS& ks,const glm::mat4& m,gl
   span(2433,2509,'''    pbinoc->outlineIndices.clear();pbinoc->backGroundBinocIndices.clear();
     std::vector<glm::vec2>().swap(bgBand);std::vector<glm::vec2>().swap(outlineBand);''')
  if f=='tv':
-  span(7,19,'static int tvPreviousClip[4]={0,0,640,480};')
+  span(7,19,'extern "C" void cane_tv_dots(const void*,unsigned,float);\nstatic int tvPreviousClip[4]={0,0,640,480};')
   span(663,683,'''    cane_gui_scissor(tvPreviousClip[0],tvPreviousClip[1],tvPreviousClip[2],tvPreviousClip[3]);''')
   span(690,691,'        UpdateCmMat4(g_pcm);')
   span(750,812,'''    cane_gui_clip(tvPreviousClip);
@@ -128,12 +141,19 @@ static void KeyholeTriangles(const KEYHOLE* k,const KS& ks,const glm::mat4& m,gl
   span(1003,1017)
   span(1089,1108,'    hud::strip(vertices,vertexCount,glm::vec4(1));')
   span(1124,1141);span(1156,1167);line(1190)
-  span(1197,1198,'        hud::strip(verts,4,color);')
-  span(1233,1245,'''        const float side=std::max(1.f,TvUiScale());
-        for(int i=0;i<distortionPointCount;i++){
-            const auto xy=distortionPoints[i].pos-glm::vec2(side*.5f);
-            wii_gui::rect(0,xy.x,xy.y,side,side,distortionPointColor);
-        }''')
+  line(1170,'''    // Batch strips in the same blend order and preserve the random calls.
+    static hud::V tvBands[6*32];unsigned used=0;
+    auto flushBands=[&](){
+        if(used)cane_gui_triangles(0,0,tvBands,used);
+        used=0;
+    };''')
+  span(1197,1198,'''        for(unsigned index:{0u,1u,2u,1u,2u,3u})
+            tvBands[used++]=hud::vertex(verts[index].pos,color);
+        if(used==6*32)flushBands();''')
+  line(1200,'    flushBands();')
+  span(1233,1245,'''        static_assert(sizeof(TvBandVertex)==4*sizeof(float)&&offsetof(TvBandVertex,pos)==0);
+        wii_gui::texture=0;wii_gui::point=false;
+        cane_tv_dots(distortionPoints,distortionPointCount,std::max(1.f,TvUiScale()));''')
   line(1248);span(1265,1282)
   span(1363,1380,'    hud::strip(verts,count,color);')
   span(1385,1402,'''    if(s_fTvCameraSaved)RestoreTvContextState(true);

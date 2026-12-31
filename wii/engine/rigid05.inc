@@ -6,13 +6,15 @@ static inline float bigger(float a,float b){
 static inline float smaller(float a,float b){
  float out;asm("fsel %0,%1,%2,%3":"=f"(out):"f"(a-b),"f"(b),"f"(a));return out;
 }
-template<bool Local> static __attribute__((noinline)) void rigid(
+template<bool Local> static __attribute__((noinline)) bool rigid(
  Point* __restrict__ dst,vec3* __restrict__ normals,const VERTICE* __restrict__ src,unsigned count,
- const mat4& model,vec2 scroll,vec3& low,vec3& high){
+ const mat4& model,vec2 scroll,vec3& low,vec3& high,bool keepUV,const unsigned char* runs){
+ bool lanes=false;
  if constexpr(!Local){
   if(count>=12){
-   rigidPairs(dst,normals,src,count/2,model,scroll,low,high);
-   if(!(count&1u))return;
+   rigidPairs(dst,normals,src,count/2,model,scroll,low,high,keepUV,runs);
+   if(!(count&1u))return true;
+   lanes=true;
    src+=count-1;dst+=count-1;normals+=count-1;count=1;
   }
  }
@@ -32,4 +34,5 @@ template<bool Local> static __attribute__((noinline)) void rigid(
   }
  }
  low=lo;high=hi;
+ return lanes;
 }

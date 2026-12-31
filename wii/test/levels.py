@@ -145,19 +145,38 @@ void qaRun(){
   Path('Sly1-Release/qa_movie.cpp').write_text(fmv.replace('PlayCutscene(*info, skippable[i]);','(void)info; // route test skips queued movies'),encoding='utf8')
   if make.use(['-include','pch.h','-c','Sly1-Release/qa_movie.cpp','-o','objects/qa_movie.o'],'qa_movie').returncode:
    raise RuntimeError(Path('logs/qa_movie.log').read_text()[-950:])
+ if '--run-in' in sys.argv:
+  # Use the same forward input and jumps for pacing and image checks.
+  assert '--sweep' in sys.argv or '--dialogue' in sys.argv or '--adpcm' in sys.argv or '--heap' in sys.argv or '--pipeline' in sys.argv or ('--lockstep' in sys.argv and '--xfb' in sys.argv)
+  key='    g_joy.Update(nullptr);'
+  assert main.count(key)==1
+  main=main.replace(key,key+'''
+    {
+      static float startRun=-1.f;
+      unsigned frame=256u*qa_val[4]+qa_val[5];
+      if(!frame)startRun=-1.f;
+      if(frame>=24 && g_ui.uis==UIS_Playing && g_psw && !g_psw->cHandsOff && g_pjt){
+        if(startRun<0.f)startRun=g_clock.t;
+        float t=g_clock.t-startRun;
+        g_joy.x=0.f;g_joy.y=1.f;g_joy.uDeflect=1.f;
+        g_joy.current[BTN_CROSS]=(t>=.65f && t<.88f)||(t>=1.02f && t<1.28f)
+                              ||(t>=2.45f && t<2.68f)||(t>=2.82f && t<3.08f);
+      }
+    }''')
  if '--sweep' in sys.argv:
   # Accumulate every interval on Broadway itself. The XFB carries one
   # complete summary for each map, even if Dolphin drops intermediate dumps.
   main=main.replace('    q5=qaTick();','''    q5=qaTick();
     {
-      static unsigned spans[256],last,start,work,draw,count,over;
+      static unsigned spans[256],last,start,work,draw,count,over,over60;
       unsigned i=256u*qa_val[4]+qa_val[5];
-      if(!i){start=work=draw=count=over=0;qa_val[18]=0;}
+      if(!i){start=work=draw=count=over=over60=0;qa_val[18]=0;}
       unsigned end=qa_scan[4]-8;
       if(i>=18 && i<end){
        if(i==18)start=q0;
        work+=q5-q0; draw+=q4-q3;
        if(q5-q0>972000u)++over;
+       if(q5-q0>1012500u)++over60;
       }
       if(i>18 && i<=end && count<256)spans[count++]=q0-last;
       if(i==end && count){
@@ -165,9 +184,73 @@ void qaRun(){
        unsigned fields[]={count,q0-start,work,draw,spans[(count*95-1)/100],spans[count-1],over,spans[count/2]};
        qa_val[18]=qa_val[19]=119;
        for(unsigned j=0;j<8;j++)for(unsigned b=0;b<4;b++)qa_val[20+j*4+b]=fields[j]>>(24-8*b);
+       qa_val[52]=0x80|(over60>>8);qa_val[53]=over60;
       }
       last=q0;
     }''')
+ if '--heap' in sys.argv:
+  import heapscan
+  main=heapscan.instrument(make,main)
+ if '--capacity' in sys.argv:
+  if '--sweep' not in sys.argv or '--lockstep' in sys.argv or campaign:raise ValueError('Use --sweep --capacity with normal clock')
+  import capacity
+  main,src=capacity.instrument(main,src)
+ if '--stream-check' in sys.argv:
+  if '--lockstep' not in sys.argv or '--sweep' in sys.argv:raise ValueError('Use --stream-check with --lockstep only')
+  import streamcheck
+  streamcheck.instrument(make)
+  main='extern "C" unsigned qaStream[8];\n'+main.replace('    q5=qaTick();','''    q5=qaTick();
+    qa_val[18]=qa_val[19]=119;
+    for(int i=0;i<8;i++){
+     for(int j=0;j<4;j++)qa_val[20+i*4+j]=qaStream[i]>>(24-8*j);
+     qaStream[i]=0;
+    }''')
+ if '--dual' in sys.argv:
+  if '--xfb' not in sys.argv:raise ValueError('Use --dual with --lockstep --xfb')
+  import dual
+  dual.instrument(make)
+  if '--inputs' in sys.argv:
+   # Reuse the 12 timing bytes. --xfb still keeps its eight-frame window.
+   main='extern "C" unsigned qaInput[3];\n'+main
+   key='    if(qa_scan[51]==0x1237)qa_val[0]=0;'
+   assert main.count(key)==1
+   main=main.replace(key,'''    for(int i=0;i<3;++i)for(int j=0;j<4;++j)qa_val[6+4*i+j]=qaInput[i]>>(24-8*j);
+    qaInput[0]=qaInput[1]=qaInput[2]=0;
+'''+key)
+  main='extern "C" {unsigned qaDirect=0;}\n'+main.replace('void qaRun(){','void qaRun(){qaDirect=qa_scan[51]&7;')
+ if '--xfb' in sys.argv:
+  if '--lockstep' not in sys.argv or '--sweep' in sys.argv:raise ValueError('Use --xfb with --lockstep only')
+  import checkxfb
+  src=checkxfb.instrument(src,'--areas' in sys.argv)
+ if '--mixcheck' in sys.argv:
+  import checkmix
+  checkmix.instrument(make)
+  main='extern "C" unsigned qaMix[8];\n'+main.replace('    q5=qaTick();','''    q5=qaTick();
+    qa_val[18]=qa_val[19]=119;
+    for(int i=0;i<8;i++)for(int j=0;j<4;j++)qa_val[20+i*4+j]=qaMix[i]>>(24-8*j);''')
+ if '--dialogue' in sys.argv:
+  import checkdialogue
+  checkdialogue.instrument(make)
+  main='extern "C" unsigned qaDialogue[8];\n'+main.replace('    q5=qaTick();',"""    q5=qaTick();
+    qa_val[18]=qa_val[19]=119;
+    for(int i=0;i<8;i++){
+      unsigned x=__atomic_load_n(qaDialogue+i,__ATOMIC_RELAXED);
+      for(int j=0;j<4;j++)qa_val[20+i*4+j]=x>>(24-8*j);
+    }""")
+ if '--adpcm' in sys.argv:
+  import checkadpcm
+  checkadpcm.instrument(make)
+  main='extern "C" unsigned qaAdpcm[8];\n'+main.replace('    q5=qaTick();','''    q5=qaTick();
+    qa_val[18]=qa_val[19]=119;
+    for(int i=0;i<8;i++)for(int j=0;j<4;j++)qa_val[20+i*4+j]=qaAdpcm[i]>>(24-8*j);''')
+ if '--envelope' in sys.argv:
+  if any(opt in sys.argv for opt in ('--adpcm','--mixcheck','--pipeline','--sweep','--xfb','--pairs','--cost','--mesh-check','--stream-check','--before-tide')):
+   raise ValueError('Run --envelope separately')
+  import checkenvelope
+  checkenvelope.instrument(make)
+  main='extern "C" unsigned qaEnvelope[8];\n'+main.replace('    q5=qaTick();','''    q5=qaTick();
+    qa_val[18]=qa_val[19]=119;
+    for(int i=0;i<8;i++)for(int j=0;j<4;j++)qa_val[20+i*4+j]=qaEnvelope[i]>>(24-8*j);''')
  if '--pairs' in sys.argv:
   import checkpairs
   checkpairs.instrument(make)
@@ -182,6 +265,19 @@ void qaRun(){
      qa_val[20+i*2]=v>>8;qa_val[21+i*2]=v;}
     qa_val[18]=qa_val[19]=119;''')
  if '--reason' in sys.argv:main=main.replace('cost05[i]/6075','cost05[i]')
+ if '--tide' in sys.argv:main=main.replace('cost05[i]/10','cost05[i]')
+ if '--mesh-check' in sys.argv:
+  import meshcheck
+  meshcheck.instrument(make)
+  main='extern "C" unsigned meshQA[8];\n'+main.replace('    g_transition.Set(l,','    for(unsigned k=0;k<8;k++)meshQA[k]=0;\n    g_transition.Set(l,')
+  main=main.replace('    q5=qaTick();','''    q5=qaTick();
+    qa_val[18]=qa_val[19]=119;
+    for(unsigned j=0;j<8;j++)for(unsigned b=0;b<4;b++)qa_val[20+j*4+b]=meshQA[j]>>(24-8*b);''')
+ if '--pipeline' in sys.argv:
+  import pipeline
+  if any(opt in sys.argv for opt in ('--sweep','--xfb','--pairs','--dual','--cost','--mixcheck','--stream-check')):
+   raise ValueError('Run pipeline diagnostics separately')
+  main,src=pipeline.instrument(make,main,src)
  Path('Sly1-Release/qa_main.cpp').write_text(main,encoding='utf8')
  Path('qa_host.c').write_text(src,encoding='utf8')
  for n,args in [('qa_main',['-include','pch.h','Sly1-Release/qa_main.cpp']),('qa_host',make.native.inc+['qa_host.c'])]:
@@ -189,6 +285,7 @@ void qaRun(){
    print(Path('logs/'+n+'.log').read_text(errors='replace')[-2200:])
    raise SystemExit(1)
  rep={'main':'qa_main','wii_host':'qa_host'}
+ if '--heap' in sys.argv:rep['arena']='qa_heap'
  if campaign:rep['fmv']='qa_movie'
  if '--lockstep' in sys.argv:
   # Rendering regression only. Never use this clock for performance comparisons.
@@ -203,9 +300,37 @@ void qaRun(){
   import pad05
   pad05.build(make)
   rep['Input']='qa_pad'
+ if '--mixcheck' in sys.argv:rep.update(mixer='qa_mix',hud='qa_tiles')
+ if '--dual' in sys.argv:rep.update(render='qa_dual',raster='qa_dual_raster',glob='qa_glob',tv='qa_tv')
+ if '--dialogue' in sys.argv:rep['sound']='qa_dialogue'
+ if '--adpcm' in sys.argv:rep['sound']='qa_adpcm'
+ if '--envelope' in sys.argv:rep['sound']='qa_envelope'
  if '--pairs' in sys.argv:rep['render']='qa_pairs'
  if '--cost' in sys.argv:rep['render']='qa_cost'
+ if '--mesh-check' in sys.argv:rep['glob']='qa_mesh_audit'
+ if '--pipeline' in sys.argv:rep.update(render='qa_pt_render',update='qa_pt_update',raster='qa_pt_raster')
  def obj(n):
+  if '--before-tide' in sys.argv:
+   if '--sweep' not in sys.argv:raise ValueError('Use --before-tide with --sweep')
+   if n in ('bbmark','dzg','render','glob','gui','tv','binoc','sound'):return 'preTide/'+n+'.o'
+  if '--lamp-reference' in sys.argv and n=='render' and '--pipeline' not in sys.argv:
+   if '--sweep' not in sys.argv:raise ValueError('Use --lamp-reference with --sweep or --pipeline')
+   return 'preLamp/render.o'
+  if '--before-berth' in sys.argv:
+   if n in ('mixer','glob') or ('--pipeline' not in sys.argv and n in ('raster','render')):
+    return 'preHarbor/'+n+'.o'
+  if n=='glob' and any(s in sys.argv for s in ('--pre-gun-graphics','--p2-ref','--baseline-p1')):
+   return 'preHarbor/glob.o'
+  if '--stream-check' in sys.argv and n=='raster':
+   return 'objects/qa_stream.o'
+  if '--pre-gun-graphics' in sys.argv and n in ('render','raster'):
+   return 'preGun/'+n+'.o'
+  if ('--pre-gun-physics' in sys.argv or '--p2-ref' in sys.argv) and n=='solve':
+   return 'preGun/solve.o'
+  if '--pre-gun-sound' in sys.argv and n=='mixer':
+   return 'preGun/mixer.o'
+  if '--p2-ref' in sys.argv and n in ('render','raster','hud','mixer','sound'):
+   return 'prevTime/'+n+'.o'
   if '--baseline-p1' in sys.argv and n in ('render','raster'):
    return 'baselineP1/'+n+'.o'
   return 'objects/'+rep.get(n,n)+'.o'
