@@ -5,6 +5,17 @@ here=Path(__file__).resolve().parent
 def setup(write):
  write('Sly1-Release/raster.hpp',(here/'raster.hpp').read_bytes())
 def apply(name,buf):
+ if name=='dysh.cpp':
+  k=b'g_dynamicTextureCount++;'
+  assert buf.count(k)==1
+  return buf.replace(k,b'// SubmitRpl increments only after writing a valid entry.')
+ if name=='alo.cpp':
+  k=b'AppendDlEntry(&g_dlShadowPending, palo->pshadow.get());'
+  assert buf.count(k)==1
+  return b'#include "dysh.h"\n#include "shadow.h"\n'+buf.replace(k,b'''// No pending queue consumes this shadow on Wii. Detach its
+            // projector before dropping the last shared owner.
+            if (auto *dy = palo->pshadow->pdysh; dy && dy->pshadowGen == palo->pshadow.get())
+                SetDyshShadow(dy, nullptr);''')
  if name not in ['render.cpp','main.cpp','stepzap.cpp','sqtr.cpp','ui.cpp']:return buf
  s=buf.decode('utf-8-sig').replace('\r\n','\n')
  def span(first,next,sub):

@@ -4,6 +4,64 @@ def apply(name,buf):
  # Store AlwaysBusy in the full 2-bit union member. On big-endian PPC
  # writing the overlapping 1-bit member would select AlwaysFrozen (2).
  if name.endswith('.cpp'):buf=buf.replace(b'->fNoFreeze =', b'->freezeMode =')
+ if name=='frame.cpp':
+  # A module can own a closure which owns the module. During ordinary play
+  # preserve that lifetime. Once all world objects are gone only cycles remain.
+  k=b'return std::make_shared <CFrame>();'
+  assert buf.count(k)==1
+  return buf.replace(b'#include "frame.h"',b'''#include "frame.h"
+namespace {
+struct WorldFrame final : CFrame {
+    static WorldFrame *first;
+    WorldFrame *prev = nullptr, *next = nullptr;
+    WorldFrame() : CFrame() {
+        next = first;
+        if (next) next->prev = this;
+        first = this;
+    }
+    void detach() {
+        if (prev) prev->next = next;
+        else if (first == this) first = next;
+        if (next) next->prev = prev;
+        next = prev = nullptr;
+    }
+    ~WorldFrame() { detach(); }
+};
+WorldFrame *WorldFrame::first = nullptr;
+}
+void WiiReleaseWorldFrames() {
+    while (auto *f = WorldFrame::first) {
+        // A reset may destroy other nodes, so pin this one, then read the
+        // current head on each iteration. No allocations during teardown.
+        auto hold = f->shared_from_this();
+        f->detach();
+        for (auto& v : f->m_avarb) {
+            v.ref.m_pproc.reset();
+            v.ref.m_ppair.reset();
+            v.ref.m_pmethod.reset();
+        }
+        for (auto& p : f->m_apframeParentOwner) p.reset();
+        f->m_cpframeParent = f->m_cvarb = 0;
+    }
+}''').replace(k,b'return std::make_shared<WorldFrame>();')
+ if name=='sw.cpp':
+  # DeleteWorld has already detached all GPU models before destroying LOs.
+  needle=b'DeleteModel(allSWAloObjs[i]);'
+  assert buf.count(needle)==1
+  buf=buf.replace(needle,needle+b'\n    allSWAloObjs.clear();')
+  k=b'allWorldObjs.clear();'
+  assert buf.count(k)==1
+  return buf.replace(k,k+b'''
+    g_gc.ShutDown();
+    extern void WiiReleaseWorldFrames();
+    WiiReleaseWorldFrames();''')
+ if name=='basic.cpp':
+  # libstdc++ on 32-bit PowerPC places the object after its shared_ptr
+  # control block. Checking 16-byte alignment discards valid script slots.
+  key=b'#if defined(_LIBCPP_VERSION)\n    constexpr std::uintptr_t kSidebagAlignMask'
+  buf=buf.replace(b'\r\n',b'\n')
+  assert buf.count(key)==1
+  return buf.replace(key,key.replace(b'(_LIBCPP_VERSION)',b'(_LIBCPP_VERSION) || defined(CANE_WII)'))
  if name=='attract.cpp':
   return buf.replace(b'const char* localizedLanguage = ContentLocalizedText(5);', b'const char* localizedLanguage = FHasLanguageMenu() ? ContentLocalizedText(5) : nullptr;')
  if name=='prompt.cpp':
@@ -15,6 +73,15 @@ def apply(name,buf):
   assert buf.count(k)==1
   return buf.replace(k,b'if (!pdialog) return;\n        '+k)
  if name=='lo.cpp':
+  k=b'@@local_9@@'
+  assert buf.count(k)==1
+  buf=buf.replace(k,b'''// DeleteWorld releases in reverse insertion order. Keep the search
+    // as fallback for individual releases during gameplay.
+    if (!allWorldObjs.empty() && allWorldObjs.back().get() == plo) {
+        allWorldObjs.pop_back();
+        return;
+    }
+    '''+k)
   old=b'@@local_8@@'
   assert buf.count(old)==1
   # Memory defaults are stored on the CPU as a numeric bit pattern. Encode
@@ -26,14 +93,18 @@ def apply(name,buf):
  s=buf.decode('utf-8-sig').replace('\r\n','\n')
  if name=='spaprops.cpp':
   s=s.replace('void BuildEopids()', 'unsigned char cane_field_size[1179]{};\nvoid BuildEopids()')
-  def width(m):
-   return m[0]+f' cane_field_size[{m[1]}]=sizeof((({m[2]}*)nullptr)->{m[3]});'
-  s,n=re.subn(r'g_aeopid\[(\d+)\]\.optdat\.ibSetUser = static_cast<std::(?:intptr_t|ptrdiff_t)>\(offsetof\((\w+), ([^;]+?)\)\);',width,s)
-  assert n==648,n
-  for slot in ('ibSet','ibGet'):
-   array='cane_'+slot+'_size'
-   s=s.replace('void BuildEopids()',f'unsigned char {array}[1179]{{}};\nvoid BuildEopids()')
-   s=re.sub(r'g_aeopid\[(\d+)\]\.optdat\.'+slot+r' = static_cast<std::(?:intptr_t|ptrdiff_t)>\(offsetof\((\w+), ([\w.]+)\)\);',lambda m:width(m).replace('cane_field_size',array),s)
+  for slot in ('ibSetUser','ibSet','ibGet'):
+   array='cane_field_size' if slot=='ibSetUser' else 'cane_'+slot+'_size'
+   if slot!='ibSetUser':
+    s=s.replace('void BuildEopids()',f'unsigned char {array}[1179]{{}};\nvoid BuildEopids()')
+   def width(m):
+    # The last offset identifies the member, including chained structures.
+    t,f=re.findall(r'offsetof\(([\w:]+),\s*([\w.\[\]]+)\)',m[0])[-1]
+    element=re.search(r'\+ sizeof\((\w+)\) \* \d+\);',m[0])
+    value=element[1] if element else f'(({t}*)nullptr)->{f}'
+    return m[0]+f' {array}[{m[1]}]=sizeof({value});'
+   s,n=re.subn(r'g_aeopid\[(\d+)\]\.optdat\.'+slot+r' = [^;\n]*offsetof\([^;\n]+;',width,s)
+   assert n>=400,(slot,n)
  if name=='spliceobj.cpp':
   s=s.replace(' + peopid->optdat.ibGet;',''' + peopid->optdat.ibGet;
         extern unsigned char cane_ibGet_size[1179];

@@ -7,7 +7,22 @@
 #define MAX_TEX 4096
 static GXTexObj textures[MAX_TEX] ATTRIBUTE_ALIGN(32);
 static unsigned char *pool;
-static unsigned used,allocated,valid;
+// Each block owns complete GX textures. It is safe to reuse only after DrawDone.
+extern void* wii_pixels(void*,unsigned) __attribute__((weak));
+extern void wii_free(void*) __attribute__((weak));
+static unsigned char* blocks[MAX_TEX];
+static unsigned blockCount,remaining,used,allocated,valid;
+extern void gx_bake_release(void) __attribute__((weak));
+void gx_release(void){
+ if(gx_bake_release)gx_bake_release();
+ if(valid)GX_DrawDone();
+ if(wii_free && wii_pixels){
+  while(blockCount)wii_free(blocks[--blockCount]);
+  remaining=allocated=0;pool=NULL;
+ }
+ valid=used=0;
+}
+
 unsigned gx_bytes(void){return used;}
 int gx_mem2(void){return ((u32)pool>>28)==9;}
 static unsigned serial;
@@ -15,12 +30,9 @@ unsigned gx_world_serial(void){return serial;}
 int gx_level(unsigned demand){
  ++serial;
  if(demand>POOL_BYTES)return 0;
- if(valid)GX_DrawDone();
- extern void* wii_pixels(void*,unsigned) __attribute__((weak));
- if(wii_pixels){
-  pool=wii_pixels(pool,demand);
-  allocated=pool?demand:0;
-  used=0;valid=0;GX_InvalidateTexAll();return pool!=NULL;
+ gx_release();
+ if(wii_pixels&&wii_free){
+  allocated=demand;GX_InvalidateTexAll();return 1;
  }
  if(!pool){
   u32 low=((u32)SYS_GetArena2Lo()+31u)&~31u,high=(u32)SYS_GetArena2Hi();
@@ -99,8 +111,23 @@ unsigned gx_size(unsigned w,unsigned h,unsigned fmt){
 }
 unsigned gx_put(const u8 *src,unsigned w,unsigned h,unsigned fmt,unsigned flags){
  unsigned n=gx_size(w,h,fmt);
- if(!pool||!w||!h||fmt>2||valid>=MAX_TEX||n>allocated-used)return 0;
- u8 *gpu=pool+used;used+=n;
+ if(!w||!h||fmt>2||valid>=MAX_TEX||n>allocated-used)return 0;
+ u8* gpu;
+ if(wii_pixels&&wii_free){
+  if(n>remaining){
+   unsigned sz=n>65536?n:65536;
+   if(sz>allocated-used)sz=allocated-used;
+   unsigned char* b=wii_pixels(NULL,sz);
+   if(!b && sz!=n){sz=n;b=wii_pixels(NULL,n);}
+   if(!b)return 0;
+   blocks[blockCount++]=b;pool=b;remaining=sz;
+  }
+  gpu=pool;pool+=n;remaining-=n;
+ }else{
+  if(!pool)return 0;
+  gpu=pool+used;
+ }
+ used+=n;
  if(fmt==1)cmpr(gpu,src,w,h);else rgba(gpu,src,w,h,fmt==2);
  DCStoreRange(gpu,n);
  GXTexObj* t=&textures[valid++];

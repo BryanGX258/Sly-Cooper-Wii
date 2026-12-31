@@ -2,6 +2,17 @@ from pathlib import Path
 import re
 here=Path(__file__).parent
 def wavadapt(s):
+ a=s.index('// Bank 0 is permanent',s.index('void KillSoundSystem()'))
+ b=s.index('}',a)
+ s=s[:a]+'''// The last pending and retired voices have been detached synchronously.
+    // Retain only Common between worlds on Wii. SbpEnsureBank reloads the
+    // next episode including continuity flags before the first new voice.
+    for (size_t i = 1; i < s_effectBanks.size(); ++i) {
+        s_effectBanks[i].reset();
+        s_mpibnkfEverLoaded[i] = false;
+    }
+    s_ibnkWorldCur = -1;
+'''+s[b:]
 
  s=s.replace('static thread_local int recursionDepth = 0;', 'static int recursionDepth = 0; // Serialized by the music lock on Wii.')
 

@@ -31,7 +31,7 @@ static void plane(void){
 // Scissor is set by PreTvContext. The near plane blocks everything except
 // the far-depth aperture. Reserve the two extremes for coverage detection.
 void hud_tv_plane(int mode){
- GX_SetViewport(0,0,640,480,mode==2?.015625f:0,mode==2?.984375f:mode==1?1.f:0);
+ GX_SetViewport(0,0,640,480,mode==2?.015625f:mode==1?1.f:0,mode==2?.984375f:mode==1?1.f:0);
  GX_SetZMode(1,mode==2?GX_LEQUAL:GX_ALWAYS,1);
  GX_SetColorUpdate(mode==2);
  if(mode==0){
@@ -46,7 +46,7 @@ void hud_tv_seal(void){
  GX_SetTexCopySrc(0,0,640,480);GX_SetTexCopyDst(640,480,GX_TF_Z8,GX_FALSE);
  GX_CopyTex(depths,GX_FALSE);GX_PixModeSync();GX_InvalidateTexAll();
  GX_SetColorUpdate(0);GX_SetZMode(1,GX_ALWAYS,1);
- GX_SetViewport(0,0,640,480,0,1);
+ GX_SetViewport(0,0,640,480,1,1);
  GX_SetTevOrder(0,GX_TEXCOORDNULL,GX_TEXMAP_NULL,GX_COLOR0A0);GX_SetTevOp(0,GX_PASSCLR);
  plane();
  GXTexObj z;

@@ -18,11 +18,31 @@ void DrawDysh(RPL* r){
    auto a=uv[tri.v1],b=uv[tri.v2],c=uv[tri.v3];
    float area=(b.x-a.x)*(c.y-a.y)-(c.x-a.x)*(b.y-a.y);
    if(!std::isfinite(area)||fabsf(area)<1e-6f)continue;
+   float invArea=1.f/area;
    vec2 lo=glm::clamp(vec2(glm::min(a,glm::min(b,c))),vec2(1),vec2(126));
    vec2 hi=glm::clamp(vec2(glm::max(a,glm::max(b,c))),vec2(1),vec2(126));
-   for(int y=int(lo.y);y<=int(hi.y);++y)for(int x=int(lo.x);x<=int(hi.x);++x){
+   // Clip one horizontal span per scanline for large, constant-opacity triangles.
+   // Keep the barycentric path for small triangles and interpolated vertex alpha.
+   if(a.z==b.z&&a.z==c.z&&(hi.x-lo.x)*(hi.y-lo.y)>100.f){
+    if(a.y>b.y)std::swap(a,b);
+    if(b.y>c.y)std::swap(b,c);
+    if(a.y>b.y)std::swap(a,b);
+    float ab=b.y>a.y?(b.x-a.x)/(b.y-a.y):0.f;
+    float ac=(c.x-a.x)/(c.y-a.y);
+    float bc=c.y>b.y?(c.x-b.x)/(c.y-b.y):0.f;
+    unsigned char shade=(unsigned char)byteval(a.z);
+    for(int y=int(lo.y);y<=int(hi.y);++y){
+     float sample=y+.5f;if(sample<a.y||sample>c.y)continue;
+     float x0=a.x+(sample-a.y)*ac;
+     float x1=sample<b.y?a.x+(sample-a.y)*ab:b.x+(sample-b.y)*bc;
+     if(x1<x0)std::swap(x0,x1);
+     if(x0>126.5f||x1<1.5f)continue;
+     int begin=int(ceilf(std::max(1.f,x0-.5f))),end=int(std::min(126.f,x1-.5f));
+     if(end>=begin)memset(mask+128*y+begin,shade,end-begin+1);
+    }
+   }else for(int y=int(lo.y);y<=int(hi.y);++y)for(int x=int(lo.x);x<=int(hi.x);++x){
     float dx=x+.5f-a.x,dy=y+.5f-a.y;
-    float u=(dx*(c.y-a.y)-dy*(c.x-a.x))/area,v=((b.x-a.x)*dy-(b.y-a.y)*dx)/area;
+    float u=(dx*(c.y-a.y)-dy*(c.x-a.x))*invArea,v=((b.x-a.x)*dy-(b.y-a.y)*dx)*invArea;
     if(u>=0&&v>=0&&u+v<=1)mask[y*128+x]=(unsigned char)byteval(a.z+u*(b.z-a.z)+v*(c.z-a.z));
    }
   }
@@ -55,21 +75,25 @@ void DrawCelBorder(RPLCEL* r){
   for(int j=0;j<2;j++)pts.push_back({w[j],{},rgba,0});
  }
  if(pts.empty())return;
- camera();cane_pass(0,0,0,1,0,1,0,0,0);
- cane_batch(pts.data(),nullptr,pts.size(),1);cane_restore();
+ openView();cane_pass(0,0,0,1,0,1,0,0,0);
+ cane_batch(pts.data(),nullptr,pts.size(),1);
 }
 void DrawSw(SW* psw,CM* pcm){
  using namespace gxdraw;
- SortRenderRpl();PrepareSwLights(psw,pcm);begin_bake();
+ SortRenderRpl();PrepareSwLights(psw,pcm);begin_bake();setupFog();
  auto pass=[](auto& q,int& count,int bm,int zm,int depth,int cut=0){
   blend=bm;zWrite=zm;zTest=depth;cutoff=cut;
-  for(int i=0;i<count;++i){auto& r=q[i];if(r.PFNDRAWRPL)r.PFNDRAWRPL(&r);}
+  for(int i=0;i<count;++i){auto& r=q[i];if(r.PFNDRAWRPL){if(r.PFNDRAWRPL!=DrawGlob)closeView();r.PFNDRAWRPL(&r);}}
   count=0;
  };
  auto edge=[](auto& q,int& n){for(int i=0;i<n;i++)DrawCelBorder(&q[i]);n=0;};
  dyn=0;
- pass(g_dynamicTexturePrpl,g_dynamicTextureCount,0,0,0);
+ // PrepareSwShadows validates that each projector was submitted in this
+ // frame. Keep the count until that check, including the empty frame.
+ int submitted=g_dynamicTextureCount;
+ pass(g_dynamicTexturePrpl,submitted,0,0,0);
  BindSwShadowTextures(psw);PrepareSwShadows(psw,pcm);
+ g_dynamicTextureCount=0;
  pass(g_backGroundPrpl,g_backGroundCount,0,0,0);
  pass(g_backGroundBlendPrpl,g_backGroundBlendCount,1,0,0);
  pass(g_blotContextPrpl,g_blotContextCount,1,1,1);
@@ -92,6 +116,7 @@ void DrawSw(SW* psw,CM* pcm){
  pass(g_foreGroundPrpl,g_foreGroundCount,1,0,0);
  pass(g_worldMapPrpl,g_worldMapCount,1,1,1);
  pass(g_maxPrpl,g_maxCount,1,0,0);
+ closeView();
  g_cFrameGlobs=g_cFrameCelGlobs=0;
 }
 

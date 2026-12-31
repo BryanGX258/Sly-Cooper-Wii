@@ -1,0 +1,44 @@
+"""Record van script and physics events on the private SD card. Test objects only."""
+import levels,make,link
+from pathlib import Path
+base=Path('Sly1-Release')
+def trace():
+ patch={
+ 'bif':[
+ ('    const float dtCallback = RefAsF32(argv[0]);','    const float dtCallback = RefAsF32(argv[0]);dbg("timer %.3f",dtCallback);'),
+ ('CRef result = ApplyObjectOption(pbasicArg);','''CRef result = ApplyObjectOption(pbasicArg);
+ if(optid>=1177||optid==780||optid==210||optid==60||optid==12||optid==10||optid==58||optid==600)
+ dbg("op %d %p %d tag%d %d",int(bifk),pbasicArg,optid,int(result.m_tagk),int(result.m_tagk==TAGK_S32?result.m_n:0));'''),
+ ('    return RefFromBasic(static_cast<BASIC*>(object));','    if(oid==5||oid>2500)dbg("find %d %p %p",int(oid),basis,object);\n    return RefFromBasic(static_cast<BASIC*>(object));')],
+ 'spaprops':[('ThrowJt(pjt, &posTarget, angVert, uSteer);','''dbg("throw %p %.1f %.1f %.1f %.2f %.1f",pjt,posTarget.x,posTarget.y,posTarget.z,angVert,uSteer);
+ ThrowJt(pjt, &posTarget, angVert, uSteer);
+ dbg("velocity %.1f %.1f %.1f",pjt->xf.v.x,pjt->xf.v.y,pjt->xf.v.z);''')],
+ 'sw':[('@@local_1@@','dbg("due");@@local_0@@dbg("ret %d",int(refRet.m_tagk));')],
+ 'lo':[('CProc* pproc = refProc.m_pproc.get();','if(plo->oid==2608||plo->oid==2587)if(symidEvent!=1)dbg("event oid%d sym%d",int(plo->oid),int(symidEvent));CProc* pproc = refProc.m_pproc.get();')]}
+ code=(base/'qa_main.cpp').read_text(encoding='utf8')
+ code=code.replace('namespace {',r'''#include <cstdarg>
+static char bufq[32000];
+static int szq;
+void dbg(const char* fmt,...){
+ if(szq>31000)return;
+ szq+=sprintf(bufq+szq,"%.3f ",g_clock.t);
+ va_list ap;va_start(ap,fmt);szq+=vsnprintf(bufq+szq,500,fmt,ap);va_end(ap);
+ bufq[szq++]='\n';
+}
+namespace {''').replace('qaRun();while','qaRun();while').replace('qaRun();for(int f','qaRun();if(auto* fp=fopen("sd:/vanqa.txt","wb")){fwrite(bufq,1,szq,fp);fclose(fp);}for(int f')
+ code=code.replace('      RunGameFrame();','''      RunGameFrame();
+ if(g_pjt&&g_clock.t>3.85f&&g_clock.t<5.6f){
+ auto& p=g_pjt->xf;dbg("jt %d %.0f %.0f %.0f v%.0f %.0f %.0f",int(g_pjt->jts),p.posWorld.x,p.posWorld.y,p.posWorld.z,p.v.x,p.v.y,p.v.z);}''')
+ assert 'vanqa.txt' in code
+ rep={'main':'tmp_main','wii_host':'qa_host'}
+ for name in [*patch,'main']:
+  s=code if name=='main' else (base/(name+'.cpp')).read_text(encoding='utf-8-sig')
+  for fr,to in patch.get(name,[]):
+   assert fr in s,fr
+   s=s.replace(fr,to)
+  n='tmp_'+name;rep[name]=n
+  path=base/(n+'.cpp');path.write_text('void dbg(const char*,...);\n'+s,encoding='utf8')
+  if make.use(['-include','pch.h','-c',str(path),'-o','objects/'+n+'.o'],n).returncode:
+   print(Path('logs/'+n+'.log').read_text(errors='replace')[-1400:]);raise SystemExit(1)
+ link.link(['objects/'+rep.get(n,n)+'.o' for n in sorted(make.all_names())],'tracevan')
+if __name__=='__main__':trace()

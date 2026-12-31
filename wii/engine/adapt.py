@@ -36,7 +36,7 @@ def amend(name,buf):
   s=buf.decode('utf-8-sig')
   a=s.index('void UnloadShaders()')
   b=s.index('    g_cshd = 0;',a)
-  s=s[:a]+'void UnloadShaders(){\n'+s[b:]
+  s=s[:a]+'extern "C" void gx_release();\nvoid UnloadShaders(){\n    gx_release();\n'+s[b:]
   a=s.index('void LoadTexturesFromBrx(')
   b=s.index('    auto ImageHandle =',a)
   s=s[:a]+(here/'textures.inc').read_text()+s[b:]

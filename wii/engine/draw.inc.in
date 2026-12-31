@@ -11,8 +11,17 @@ static vec3 normal(vec3 v){
  float d=glm::dot(v,v);return d>1e-8f?v*invlength(d):vec3(0.f);
 }
 static int dyn;
+// Consecutive geometry uses one camera until a callback changes projection or vertex format.
+static bool viewOpen;
+static void openView(){if(!viewOpen){camera();viewOpen=true;}}
+static void closeView(){if(viewOpen){cane_restore();viewOpen=false;}}
 static vec3 skin(vec3 x,vec3* n,const glm::uvec4& ids,vec4 w,const GLOBSET* set){
  if(!set||set->boneMatrices.empty()||g_fDisableSkin)return x;
+ if(w.x==1.f&&w.y==0.f&&w.z==0.f&&w.w==0.f&&ids.x<set->boneMatrices.size()){
+  const auto& m=set->boneMatrices[ids.x];
+  if(n)*n=normal(glm::mat3(m)*(*n));
+  return vec3(m*vec4(x,1.f));
+ }
  mat4 transform(0.f);float amount=0;
  for(int i=0;i<4;i++)if(w[i]&&ids[i]<set->boneMatrices.size()){
   transform+=set->boneMatrices[ids[i]]*w[i];amount+=w[i];
@@ -32,23 +41,49 @@ static vec3 pose(vec3 p,vec3* n,const GLOBSET* set,const GLOB& g,unsigned id){
  }
  return p;
 }
+static float fogNear, fogOffset, fogScale, fogMax;
+static void setupFog(){
+ float a=fabsf(g_pcm->sNearFog),b=fabsf(g_pcm->sFarFog);
+ fogNear=a;fogOffset=a;fogScale=1.f/std::max(b-a,1.e-6f);
+ if(g_fogType==1){
+  fogOffset=1.f/std::max(a,1.e-6f);
+  fogScale=1.f/std::max(fogOffset-1.f/std::max(b,1.e-6f),1.e-6f);
+ }
+ fogMax=g_pcm->uFogMax;
+}
 static float fog(vec3 pos,const RO& op){
  vec3 delta=g_pcm->pos-pos;float zz=glm::dot(delta,delta);
- float z=zz>1.e-8f?zz*invlength(zz):0,a=fabsf(g_pcm->sNearFog),b=fabsf(g_pcm->sFarFog);
- float t;
- if(g_fogType==1){
-  float nearR=1.f/std::max(a,1.e-6f),farR=1.f/std::max(b,1.e-6f);
-  t=(nearR-1.f/std::max(z,1.e-4f))/std::max(nearR-farR,1.e-6f);
- }else t=(z-a)/std::max(b-a,1.e-6f);
- return sat(sat(t)*g_pcm->uFogMax*(op.uFog>=.001f?op.uFog:1.f)*g_pcm->rgbaFog.a);
+ if(zz<=fogNear*fogNear)return 0;
+ float inv=zz>1.e-8f?invlength(zz):1.e4f;
+ float t=(g_fogType==1?fogOffset-inv:zz*inv-fogOffset)*fogScale;
+ return sat(sat(t)*fogMax*(op.uFog>=.001f?op.uFog:1.f)*g_pcm->rgbaFog.a);
 }
-struct LocalLight{const LIGHTBLK* l;vec3 dir;float range2;};
+struct LocalLight{const LIGHTBLK* l;vec3 dir;float range2,weight;bool local;};
 static LocalLight nearLights[2*MAX_LIGHTS+1];
 static int nNear;
 static void gather(const RO& op,const vec3& low,const vec3& high){
  nNear=0;
  auto consider=[&](const LIGHTBLK& l){
-  if(l.fExcludeDynamicObjects&&op.fDynamic)return;
+  if(op.fDynamic==1&&!g_ptvDrawContext && op.trlk==TRLK_Dynamic){
+   // Dynamic actors use their centre and object-local normals. Evaluate
+   // the light attenuation only once per batch, as in glob.vert.
+   if(l.fExcludeDynamicObjects)return;
+   vec3 dir(l.dir);float k=1;
+   if(l.lightk==LIGHTK_Position){
+    dir=vec3(l.pos)-vec3(op.posCenter);
+    float d=glm::dot(dir,dir);if(d<=1.e-8f)return;
+    k=sat(l.constant+l.invDst*invlength(d));
+   }else if(l.lightk>=LIGHTK_Frustrum){
+    vec4 h=l.matFrustrum*vec4(vec3(op.posCenter),1);
+    if(h.w<=0||fabsf(h.x)>h.w||fabsf(h.y)>h.w||fabsf(h.z)>h.w)return;
+    vec2 q=glm::abs(vec2(h)/h.w);
+    auto f=glm::clamp(l.falloffScale*vec4(q,glm::dot(q,q),h.w)+l.falloffBias,vec4(0),vec4(1));
+    k=f.x*f.y*f.z*f.w;
+   }
+   if(k>0)nearLights[nNear++]={&l,normal(glm::transpose(glm::mat3(op.model))*dir),0,k,true};
+   return;
+  }
+  if(l.fExcludeDynamicObjects&&op.fDynamic&&!g_ptvDrawContext)return;
   float range2=1.e36f;
   if(l.lightk==LIGHTK_Position&&l.constant<0.f&&l.invDst>0.f){
    float radius=-l.invDst/l.constant;
@@ -62,7 +97,7 @@ static void gather(const RO& op,const vec3& low,const vec3& high){
    float w=h.w+pad.w+.001f;
    if(w<0||fabsf(h.x)>w+pad.x||fabsf(h.y)>w+pad.y||fabsf(h.z)>w+pad.z)return;
   }
-  nearLights[nNear++]={&l,normal(vec3(l.dir)),range2};
+  nearLights[nNear++]={&l,normal(vec3(l.dir)),range2,1,false};
  };
  if(g_ptvDrawContext)consider(wiiTvLights[g_ptvDrawContext==&g_tvRight?1:0]);
  else{
@@ -79,12 +114,12 @@ static void illuminate(Point& dst,vec3 n,vec4 base,float self,const RO& op,float
  vec3 hi(0.f);
  auto add=[&](const LocalLight& src){
   const LIGHTBLK& l=*src.l;
-  vec3 dir(src.dir);float k=1;
-  if(l.lightk==LIGHTK_Position){
+  vec3 dir(src.dir);float k=src.weight;
+  if(!src.local && l.lightk==LIGHTK_Position){
    dir=vec3(l.pos)-dst.pos;
    float d=glm::dot(dir,dir);if(d<1.e-12f||d>src.range2)return;
    float inv=invlength(d);k=sat(l.constant+l.invDst*inv);if(k<=0)return;dir*=inv;
-  }else if(l.lightk>=LIGHTK_Frustrum){
+  }else if(!src.local && l.lightk>=LIGHTK_Frustrum){
    vec4 h=l.matFrustrum*vec4(dst.pos,1);
    if(h.w<=0||fabsf(h.x)>h.w||fabsf(h.y)>h.w||fabsf(h.z)>h.w)return;
    vec2 q=glm::abs(vec2(h)/h.w);
@@ -101,7 +136,7 @@ static void illuminate(Point& dst,vec3 n,vec4 base,float self,const RO& op,float
  float a=std::clamp(sh,0.f,left-m);
  float lum=(base.r+base.g+base.b)*(op.darken/3.f);
  dst.color=pack({lum*a,lum*m,0,base.a*op.uAlpha});
- dst.spec=pack({hi*lum,mist});
+ dst.spec=pack({glm::min(hi,vec3(1))*lum,mist});
 }
 static std::vector<Point> pts,projPts;
 static int zWrite,zTest,blend,cutoff;
@@ -153,6 +188,15 @@ static void part(RPL& r,const SUBGLOB& s,const GLOBSET* set){
  }
  bool volume=mat.shdk==SHDK_ProjectedVolume;
  if(volume&&!(mat.grfshd&2))diffuse=0;
+ unsigned volumeColor=0;
+ if(volume){
+  // GS packet halves colour bytes but uses 0x80 for full opacity.
+  auto halfByte=[](float x){return (int(sat(x)*255.f+.5f)+1)>>1;};
+  const auto& v=mat.rgbaVolume;
+  float a=int(halfByte(v.a)*sat(o.uAlpha))/128.f;
+  volumeColor=pack({vec3(halfByte(v.r),halfByte(v.g),halfByte(v.b))*(o.darken/255.f),a});
+ }
+ bool localLight=o.fDynamic==1&&!g_ptvDrawContext&&o.trlk==TRLK_Dynamic;
  atmosphere=g_fogType&&g_pcm->rgbaFog.a>0&&!g_ptvDrawContext?pack(g_pcm->rgbaFog)|1u:0;
  static std::vector<vec3> normals;bool lit=ambient&&specular;
  auto* saved=lit?lookup(s,g,o):nullptr;
@@ -172,11 +216,11 @@ static void part(RPL& r,const SUBGLOB& s,const GLOBSET* set){
    if(o.warpType&WARP_POS)p.pos+=vec3(o.amatDpos[k]*w);
    if(o.warpType&WARP_UV)p.uv+=vec2(o.amatDuv[k]*w);
   }
-  if(lit){normals[j]=normal(glm::mat3(o.model)*n);low=glm::min(low,p.pos);high=glm::max(high,p.pos);}
+  if(lit){normals[j]=localLight?n:normal(glm::mat3(o.model)*n);low=glm::min(low,p.pos);high=glm::max(high,p.pos);}
   else{
    float f=atmosphere?fog(p.pos,o):0;
-   vec4 color=volume?mat.rgbaVolume:v.color;
-   p.color=pack({vec3(color)*o.darken,color.a*o.uAlpha});p.spec=byteval(f);
+   vec4 color=v.color;
+   p.color=volume?volumeColor:pack({vec3(color)*o.darken,color.a*o.uAlpha});p.spec=byteval(f);
   }
  }
  if(lit){
@@ -190,7 +234,8 @@ static void part(RPL& r,const SUBGLOB& s,const GLOBSET* set){
  }
  faces=s.indices.data();
  int old=blend;
- if(r.rp==RP_Translucent)blend=mat.grfshd==2||mat.grfshd==6?1:2;
+ if(volume)blend=(mat.grfshd&1)?2:1;
+ else if(r.rp==RP_Translucent)blend=mat.grfshd==2||mat.grfshd==6?1:2;
  auto fn=g.PFNDRAW?g.PFNDRAW:DrawSubGlob;
  fn(0,0,s.indices.size()*3);
  shadows(s,r);blend=old;
@@ -202,14 +247,13 @@ void DrawTranslucent(int,int first,int n){
  if(zTest&&blend!=2)draw(first,n,blend,1,230);
  draw(first,n,blend,0,zTest&&blend!=2?-230:0);
 }
-void DrawProjVolume(int,int first,int n){gxdraw::draw(first,n,2,0,1);}
+void DrawProjVolume(int,int first,int n){gxdraw::draw(first,n,gxdraw::blend,0,1);}
 void DrawMurkClear(int,int first,int n){gxdraw::draw(first,n,1,1,0);}
 void DrawMurkFill(int,int first,int n){gxdraw::draw(first,n,1,0,0);}
 void DrawGlob(RPL* p){
  if(!p||!p->pglob||!g_pcm)return;
- gxdraw::camera();
- for(const auto& s:p->pglob->asubglob)gxdraw::part(*p,s,p->palo?&p->palo->globset:nullptr);
- cane_restore(@@local_0@@ a,float x,float y,float right,float bottom,bool additive){
+ gxdraw::openView();
+ for(const auto& s:p->pglob->asubglob)gxdraw::part(*p,s,p->palo?&p->palo->globset:nullptr@@local_0@@ a,float x,float y,float right,float bottom,bool additive){
  if(a<=0||right<=x||bottom<=y)return;
  cane_gui_begin(g_gl.width,g_gl.height);
  if(additive)cane_blend(2);

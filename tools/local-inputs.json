@@ -257,6 +257,13 @@
    632,
    "560bf8203b9ebaa7138213ac45aacb33f840ae614f58ba64627d7aa3d0994d8c",
    []
+  ],
+  [
+   "src/Sly1-Release/lo.cpp",
+   13844,
+   13914,
+   "325ccfccff1c6cfd4f76363989ddc462a577287ec1f59d044bf4700a069ed1d1",
+   []
   ]
  ],
  "wii/engine/fx.inc": [],
@@ -1231,9 +1238,29 @@
    ]
   ]
  ],
+ "wii/test/check_levels.py": [],
+ "wii/test/cost.py": [],
+ "wii/test/levels.py": [],
  "wii/test/mount.cpp": [],
  "wii/test/mount.py": [],
+ "wii/test/readlevels.py": [],
  "wii/test/run.ps1": [],
  "wii/test/save_test.inc": [],
- "wii/test/sd.py": []
+ "wii/test/sd.py": [],
+ "wii/test/trace.py": [
+  [
+   "src/Sly1-Release/sw.cpp",
+   8999,
+   9065,
+   "bf5e49d4091ba115abb14c64dac4d219175f0251feefd70757e8c43b2ef5ff64",
+   []
+  ],
+  [
+   "src/Sly1-Release/sw.cpp",
+   8999,
+   9065,
+   "bf5e49d4091ba115abb14c64dac4d219175f0251feefd70757e8c43b2ef5ff64",
+   []
+  ]
+ ]
 }

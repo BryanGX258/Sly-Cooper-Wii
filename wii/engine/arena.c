@@ -44,6 +44,11 @@ void wii_free(void* p){
   LWP_MutexLock(guard);used-=((unsigned*)p)[-2];__lwp_heap_free(&arena,((void**)p)[-1]);LWP_MutexUnlock(guard);
  }else free(p);
 }
+// Optional pages for immutable vertex lighting. Keep room for streaming and effects.
+void* wii_bake_alloc(unsigned n){
+ if(!start||n+used+5*1024*1024u>end-start)return NULL;
+ return mem2_alloc(n);
+}
 void* wii_pixels(void* old,unsigned n){
  if(old)wii_free(old);
  if(!n)n=32;

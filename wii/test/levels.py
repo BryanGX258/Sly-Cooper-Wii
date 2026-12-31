@@ -1,0 +1,123 @@
+"""Build a separate automated test of engine transitions, simulation and rendering.
+Only test objects and levelscan.dol are written. Use after make.py --all.
+"""
+from pathlib import Path
+import sys, re
+here=Path(__file__).resolve().parent
+sys.path.insert(0,str(here.parent/'engine'))
+import make,link
+def build():
+ main=Path('Sly1-Release/main.cpp').read_text(encoding='utf8')
+ assert 'qaButtons' not in main and 'cane_mark(' not in main
+ src=(make.here/'wii_host.c').read_text()
+ main='#include "jt.h"\n#include "asega.h"\n#include "actseg.h"\n#include "jsg.h"\n#include "xform.h"\n'+main
+ main=main.replace('bool s_runningFrame=false;',r'''
+bool s_runningFrame=false;
+
+extern "C" unsigned wii_mem2_used();
+extern "C" unsigned char qa_val[54];
+volatile unsigned qa_scan[52]={0x71616c76,0x526f7574,0x65737769,0x69000102,0,0};
+static inline unsigned qaTick(){unsigned n;asm volatile("mftb %0":"=r"(n)::"memory");return n;}
+static void qaTime(int n,unsigned x){x/=15188;qa_val[n]=x>255?255:x;}
+void qaRun(){
+
+ for(int i=5;i<51 && qa_scan[i] && cane_alive();i++){
+    int id=qa_scan[i]; auto* l=PlevelInfoFromId(id);
+    if(!l) break;
+    g_ui.uisPlaying=UIS_Nil;
+    g_wipe.wipes=WIPES_Idle;
+    g_wipe.uBlack=0;
+    g_transition.m_fPending=0;
+    g_transition.Set(l, OID_Nil, OID_Nil, GRFTRANS_None);
+    for(unsigned frame=0;frame<qa_scan[4] && cane_alive();frame++){
+      qa_val[0]=0xd3;qa_val[1]=0x36;
+      qa_val[2]=id>>8;qa_val[3]=id;
+      qa_val[4]=frame>>8;qa_val[5]=frame;
+      RunGameFrame();
+      if(!g_psw||g_transition.m_plevelCurrent!=l||g_transition.m_fPending)break;
+    }
+ }
+}
+'''.replace('void qaRun(){','void RunGameFrame();\nvoid qaRun(){'))
+ main=main.replace('while(cane_alive()&&!fQuitGame&&!WiiHomeRequested()) RunGameFrame();','qaRun();for(int f=0;f<2;f++)cane_flip(0,0,0);while(cane_alive()){}')
+ main=main.replace('    g_joy.Update(nullptr);','    unsigned q0=qaTick(), q1=q0,q2=q0,q3=q0,q4=q0,q5;\n    g_joy.Update(nullptr);')
+ for n,k in enumerate(['UpdateSw(g_psw, g_clock.dt);','RenderSw(g_psw, g_pcm);','DrawSw(g_psw, g_pcm);','DrawUi(&g_ui);'],1):
+  assert k in main
+  main=main.replace(k,'q%d=qaTick();\n        '%n+k)
+ main=main.replace('    g_joy.Update(nullptr);','''    g_joy.Update(nullptr);
+    if(qa_scan[51]==0x1235){
+     static int qaFrame=0; ++qaFrame;
+     if(g_ui.uis==UIS_Attract)g_joy.current[BTN_START]=(qaFrame%30)<3;
+     if(g_ui.uis==UIS_Playing&&g_psw&&g_psw->cHandsOff==0&&g_clock.t>5.0f){g_joy.y=.95f;g_joy.uDeflect=.95f;}
+    }''')
+ main=main.replace('    q4=qaTick();\n        DrawUi(&g_ui);','    {q4=qaTick();DrawUi(&g_ui);}')
+ main=main.replace('    cane_flip(rgbaSky.r',r'''    q5=qaTick();
+    qaTime(6,q1-q0);qaTime(7,q2-q1);qaTime(8,q3-q2);qaTime(9,q4-q3);qaTime(10,q5-q4);
+    qa_val[11]=wii_mem2_used()>>18;
+    qa_val[12]=int(g_ui.uis);qa_val[13]=int(g_wipe.wipes);
+    static unsigned prev=0;unsigned interval=(q0-prev)/6075;prev=q0;
+    qa_val[14]=interval>>8;qa_val[15]=interval;
+    unsigned cost=(q5-q0)/6075;qa_val[16]=cost>>8;qa_val[17]=cost;
+    if(qa_scan[51]==0x1236 && g_pjt){
+      int off=18;auto send=[&](int n){if(off<53){qa_val[off++]=n>>8;qa_val[off++]=n;}};
+      send(0x7777);send(g_clock.t*100);auto* j=g_pjt->pjsgCur;send(j?j->oid:-1);send(j?j->cjsge:-1);send(j?j->ijsgeCur:-1);
+      send(g_pjt->xf.posWorld.x);send(g_pjt->xf.posWorld.y);send(g_pjt->xf.posWorld.z);
+      auto frame=qa_val[5];int index=(frame/2)%40;
+      if(frame<=82){
+       for(auto& a:g_psw->asegaOwners)if(a&&a->paseg&&a->paseg->oid==2608){
+         int i=0;
+         for(auto* es:{&a->paseg->aeaApply,&a->paseg->aeaFrame,&a->paseg->aeaRetract})
+          for(auto& e:*es)if(i++==index){
+           send(index);send(e.eatyp);send(e.tLocal*100);send(e.object.oid);send(e.showhide.oid);
+           send(e.animation.peaa?e.animation.peaa->oidAseg:-1);send(e.splice.frame);send(e.sendusermessage.oid);send(e.puppet.oid);send(e.label.oidLabel);
+          }
+       }
+      }else if(frame<113){
+       WARP* w[64]={};int n=CploFindSwObjectsByClass(g_psw,517,CID_WARP,nullptr,64,reinterpret_cast<LO**>(w));
+       int k=frame-83;send(n);
+       if(k<n){glm::vec3 pos;GetXfmPos(w[k],&pos);send(w[k]->oid);send(pos.x);send(pos.y);send(pos.z);}
+      }else{
+       if(j)for(int k=0;k<j->cjsge&&k<4;k++){send(j->ajsge[k].jsgek);send(j->ajsge[k].oid);}
+       for(auto& a:g_psw->asegaOwners)if(a&&a->paseg&&(a->fHandsOff||a->paseg->tMax>1&&a->tLocal<1)){send(a->paseg->oid);send(a->tLocal*100);}
+      }
+      while(off<53)send(0);
+    }
+    if((qa_scan[51]==0x1234 || qa_scan[51]==0x1235)&&g_pjt){
+      int off=18;auto send=[&](int n){if(off<53){qa_val[off++]=n>>8;qa_val[off++]=n;}};
+      send(0x7777);send(int(g_clock.t*100));auto p=g_pjt->xf.posWorld;send(p.x);send(p.y);send(p.z);send(g_pjt->jts);
+      send(g_psw->cHandsOff);send(g_grfusr);
+      for(auto& a:g_psw->asegaOwners)if(a&&a->paseg&&a->fHandsOff){
+       send(a->paseg->oid);send(a->tLocal*100);send(a->paseg->tMax*100);send(a->ieaCur);
+       for(auto* t=a->dlActseg.pactsegFirst;t;t=t->dleAsega.pactsegNext)if(t->palo==g_pjt){
+        glm::vec3 x{},u{};GetActsegPositionGoal(t,0,&x,&u);
+        send(t->palo->pactPos==t);send(t->ackPos);send(x.x);send(x.y);send(x.z);send(t->ichn);
+       }
+       break;
+      }
+      while(off<53)send(0);
+    }
+    if(qa_scan[51]==0x1237)qa_val[0]=0;
+    cane_flip(rgbaSky.r''')
+ src=src.replace('status_line[200]','status_line[512]').replace('((count++%120)<6)','1').replace('[19;0H','[5;0H')
+ src=src.replace('void cane_flip(', 'unsigned char qa_val[54];\nvoid cane_flip(')
+ a=src.rindex(' VIDEO_SetNextFramebuffer(dst);')
+ src=src[:a]+r'''
+ // Two lines of binary sample data, only in the instrumented level test.
+ for(unsigned j=0;qa_val[0]&&j<(qa_val[18]?54:18);j++)for(unsigned bit=0;bit<8;bit++){
+    unsigned x=16+((j%9)*8+bit)*8,y=4+(j/9)*10;
+    unsigned word=(qa_val[j]&(128>>bit))?0xeb80eb80:0x10801080;
+    for(unsigned row=0;row<8;row++){
+      unsigned *p=(unsigned*)dst+(row+y)*320+x/2;
+      p[0]=p[1]=p[2]=p[3]=word;
+    }
+ }
+'''+src[a:]
+ Path('Sly1-Release/qa_main.cpp').write_text(main,encoding='utf8')
+ Path('qa_host.c').write_text(src,encoding='utf8')
+ for n,args in [('qa_main',['-include','pch.h','Sly1-Release/qa_main.cpp']),('qa_host',make.native.inc+['qa_host.c'])]:
+  if make.use(args+['-c','-o','objects/'+n+'.o'],n).returncode:
+   print(Path('logs/'+n+'.log').read_text(errors='replace')[-2200:])
+   raise SystemExit(1)
+ rep={'main':'qa_main','wii_host':'qa_host'}
+ link.link(['objects/'+rep.get(n,n)+'.o' for n in sorted(make.all_names(),key=lambda k:k+'.o')],'levelscan')
+if __name__=='__main__':build()

@@ -26,7 +26,11 @@ void cane_blend(int mode){
  GX_SetBlendMode(mode?GX_BM_BLEND:GX_BM_NONE,mode==4?GX_BL_DSTCLR:mode==5?GX_BL_ZERO:GX_BL_SRCALPHA,
    mode==4?GX_BL_ONE:mode==2?GX_BL_ONE:mode==5?GX_BL_INVSRCALPHA:GX_BL_INVSRCALPHA,GX_LO_CLEAR);
 }
+static int lastMix,lastFog,lastMode;
+static unsigned lastTex[3];
 void cane_view(const float *proj,const float *view){
+ lastMix=lastFog=lastMode=-1;
+ memset(lastTex,0,sizeof(lastTex));
  cane_mesh_begin(proj);
  Mtx v;
  for(int i=0;i<3;i++)for(int j=0;j<4;j++)v[i][j]=view[j*4+i];
@@ -39,6 +43,12 @@ void cane_view(const float *proj,const float *view){
  GX_SetTevSwapModeTable(GX_TEV_SWAP2,GX_CH_GREEN,GX_CH_GREEN,GX_CH_GREEN,GX_CH_ALPHA);
  GX_SetTevSwapModeTable(GX_TEV_SWAP3,GX_CH_ALPHA,GX_CH_ALPHA,GX_CH_ALPHA,GX_CH_ALPHA);
  GX_SetLineWidth(7,GX_TO_ZERO);
+}
+static int slotBind(unsigned id,unsigned slot){
+ if(id==0)return 0;
+ if(lastTex[slot]==id)return 1;
+ if(!bind(id,slot))return 0;
+ lastTex[slot]=id;return 1;
 }
 static void stage(int i,int map,int channel,int swap,int op){
  GX_SetTevOrder(i,map<0?GX_TEXCOORDNULL:GX_TEXCOORD0,map<0?GX_TEXMAP_NULL:map,channel);
@@ -55,8 +65,11 @@ static void stage(int i,int map,int channel,int swap,int op){
  GX_SetTevAlphaOp(i,GX_TEV_ADD,GX_TB_ZERO,GX_CS_SCALE_1,1,GX_TEVPREV);
 }
 void cane_pass(unsigned mid,unsigned low,unsigned high,int mode,int zwrite,int ztest,int cutoff,u32 fog,int behind){
- int texture=mid&&bind(mid,0);
- int mix=texture&&low&&high&&bind(low,1)&&bind(high,2);
+ int texture=slotBind(mid,0);
+ int mix=texture&&low&&high&&slotBind(low,1)&&slotBind(high,2);
+ int key=texture+2*mix+4*(mode==4);
+ if(lastMix!=key||lastFog!=(int)fog){
+ lastMix=key;lastFog=fog;
  stage(0,texture?0:-1,GX_COLOR0A0,mix?GX_TEV_SWAP2:GX_TEV_SWAP0,mode==4?4:0);
  int count=1;
  if(mix){stage(1,1,GX_COLOR0A0,GX_TEV_SWAP1,1);stage(2,2,GX_COLOR1A1,GX_TEV_SWAP0,1);count=3;}
@@ -65,11 +78,11 @@ void cane_pass(unsigned mid,unsigned low,unsigned high,int mode,int zwrite,int z
   stage(count++,-1,GX_COLOR1A1,GX_TEV_SWAP3,3);
  }
  GX_SetNumTevStages(count);
+ }
  GX_SetZMode(ztest,behind?GX_EQUAL:GX_LEQUAL,zwrite);
  GX_SetZCompLoc(cutoff==0);
  GX_SetAlphaCompare(cutoff<0?GX_LESS:GX_GEQUAL,abs(cutoff),GX_AOP_AND,GX_ALWAYS,0);
- GX_SetCullMode(GX_CULL_NONE);
- cane_blend(mode);
+ if(lastMode!=mode){GX_SetCullMode(GX_CULL_NONE);cane_blend(mode);lastMode=mode;}
 }
 void cane_batch(const RasterPoint* p,const unsigned short* ix,unsigned n,int kind){
  int prim=kind==1?GX_LINES:kind==2?GX_TRIANGLESTRIP:GX_TRIANGLES;
