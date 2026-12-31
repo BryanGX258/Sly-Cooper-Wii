@@ -1,0 +1,58 @@
+# Sly Raccoon · De la canalización de PS2 al motor de Wii
+
+> **Archivo histórico · Arquitectura · Cove36.** Este análisis describe la generación de listas GX. La reutilización de geometría móvil se amplió en [Wave](RENDIMIENTO-MOVIMIENTO.md).
+>
+> [Índice de informes](README.md) · [Rendimiento por mapa](../performance/README.md)
+
+La referencia de comportamiento es la copia PAL SCES_509.17. El código de Wii procede de la adaptación local de ProjectCane y usa C/C++, Broadway y libogc. La prueba compara dos estados del port. El [informe de mediciones](RENDIMIENTO-GX.md) separa las cifras observadas de lo que queda por verificar en PS2 y Wii físicas.
+
+## 1. Evidencia del juego original
+
+**Edición PAL.** Un análisis local de la tabla de secciones del ELF de arranque de la ISO permitió caracterizar el código de PS2. La sección `.text` tiene 1.127.116 bytes, `.vutext` ocupa 21.840 bytes y hay 13 secciones DVP con nombres de superposición. Entre las palabras de `.text` se encontraron 9.305 patrones de código principal COP2, 3.673 LQC2 y 2.827 SQC2. Cuatro de los patrones COP2 corresponden a candidatos VCALLMS. Este recuento estático puede incluir datos incrustados. La frecuencia de ejecución, los ciclos y la carga de cada unidad requieren mediciones independientes. Para clasificar las instrucciones se consultaron las [tablas de R5900 de PCSX2](https://github.com/PCSX2/pcsx2/blob/master/pcsx2/R5900OpcodeTables.cpp).
+
+**Código de referencia.** La [descompilación de TheOnlyZac](https://github.com/TheOnlyZac/sly1) corresponde a SCUS_971.98 de EE. UU. Se utiliza para identificar responsabilidades del motor. Las direcciones y el comportamiento exacto de la edición PAL requieren una comprobación independiente. Hay funciones que aún aparecen como ensamblador pendiente.
+
+| Evidencia | Interpretación para Wii |
+| --- | --- |
+| [render.c, preparación del mundo](https://github.com/TheOnlyZac/sly1/blob/main/src/P2/render.c#L47-L165) | Se preparan luces y datos de cámara, se divide la cola de dibujo y cada entrada ejecuta su función. Los pasos de geometría y de partículas seleccionan programas distintos de VU1. Se mantienen el orden observable, la cámara y las pasadas de material. |
+| [dmas.c](https://github.com/TheOnlyZac/sly1/blob/main/src/P2/dmas.c) y [vifs.c](https://github.com/TheOnlyZac/sly1/blob/main/src/P2/vifs.c) | Se inicializan canales para VIF0, VIF1, GIF y scratchpad. El generador de paquetes contempla referencias, bloques, desempaquetado y ejecución de microprogramas. En Wii los lotes apuntan directamente a páginas de atributos desde GX. |
+| [gifs.c](https://github.com/TheOnlyZac/sly1/blob/main/src/P2/gifs.c) | Se empaquetan color, coordenadas, profundidad y niebla para GS. La versión de Wii usa atributos de vértice, estados de profundidad y mezcla y etapas TEV. |
+| [Mapa de secciones de la descompilación](https://github.com/TheOnlyZac/sly1/blob/main/config/sly1.yaml) y ELF local | Hay evidencia de código para unidades vectoriales. No se ha aislado un microprograma PAL que permita atribuir toda la física, el skinning o las colisiones a VU0. |
+
+El comportamiento a preservar incluye las transformaciones por huesos, la deformación y las poses, la silueta, los pesos de color, las transparencias, el orden de los triángulos, las pruebas de profundidad, la respuesta del mando, la simulación y la reproducción de audio. La disposición de los paquetes, el número de copias en memoria y la distribución de operaciones entre unidades se pueden cambiar con pruebas de equivalencia.
+
+## 2. Distribución del trabajo
+
+### Emotion Engine y Graphics Synthesizer
+
+El núcleo MIPS del Emotion Engine puede usar VU0 directamente como coprocesador vectorial o ejecutar microcódigo. VU1 ejecuta microprogramas y puede entregar paquetes directamente a GIF. El DMA mueve datos sin que la CPU tenga que copiar cada palabra. VIF expande las entradas y controla el lanzamiento de microprogramas. Una transferencia puede alimentar el siguiente bloque mientras se calcula o dibuja el actual. El rendimiento depende de las dependencias, la sincronización y los tamaños de los bloques. La [descripción de la arquitectura y experimentos de Eindhoven, capítulo 3](https://pure.tue.nl/ws/portalfiles/portal/46973383/607547-1.pdf#page=19) documenta las memorias locales, buses y rutas de datos.
+
+Los 32 MB de memoria principal ofrecen un pico teórico de 3,2 GB/s. El enlace de 64 bits a 150 MHz hacia GS da hasta 1,2 GB/s. GS utiliza 4 MB de DRAM integrada para rasterización y almacenamiento gráfico. Es importante distinguir el tráfico interno de GS del tráfico de la RAM principal. VU0 tiene 4 KiB de instrucciones y 4 KiB de datos, y VU1 dispone de 16 KiB de cada tipo. Alternar programas y bloques permite aprovechar estos espacios reducidos. El [análisis de PS2 de Rodrigo Copetti](https://www.copetti.org/writings/consoles/playstation-2/) describe las variantes de procesamiento paralelo y la función del GS.
+
+### Broadway, Hollywood y GX
+
+Broadway tiene un núcleo PowerPC con una FPU capaz de operar sobre pares de valores de 32 bits. Las dos vías de Paired Singles permiten calcular dos vértices o dos canales de audio con la misma secuencia. El coste incluye cargas, reorganización de componentes y dependencias. Los 32 KiB de caché L1 de datos y el bus de 64 bits a 243 MHz hacen útil conservar localidad. El máximo teórico de ese bus ronda los 1,94 GB/s. Las frecuencias de 729 MHz del procesador y 243 MHz del bloque gráfico no predicen el rendimiento de un nivel. Véanse [Broadway en WiiBrew](https://wiibrew.org/wiki/Hardware/Broadway), [Paired Singles](https://wiibrew.org/wiki/Paired_single) y [la arquitectura de Wii](https://www.copetti.org/writings/consoles/wii/).
+
+Hollywood hereda el procesamiento gráfico de Flipper. El procesador de comandos consume la cola FIFO y puede leer listas en memoria. La unidad de transformación procesa matrices, proyección, iluminación fija y coordenadas de textura. La unidad TEV dispone de hasta 16 etapas para combinar texturas y colores interpolados. Su operación depende de los formatos, el redondeo y la saturación. La [descripción del procesador gráfico de GameCube](https://www.copetti.org/writings/consoles/gamecube/) y la [implementación de GX en libogc](https://github.com/devkitPro/libogc/blob/master/libogc/gx.c) explican los estados, las listas y la sincronización utilizados aquí.
+
+La Wii dispone de 24 MiB de MEM1 y 64 MiB de MEM2, con parte del espacio reservado por el sistema. Véase el [mapa de memoria de WiiBrew](https://wiibrew.org/wiki/Memory_Map). El port usa una base fija de 32.768 vértices de 28 bytes en MEM1, unos 896 KiB. Las páginas adicionales de geometría, la tabla y las listas usan MEM2 bajo demanda. [arena.c](../../wii/engine/arena.c) conserva una reserva de 5 MiB al aceptar nuevas páginas opcionales. Los fallos de asignación dejan disponible la ruta directa. Las latencias y anchos de banda sostenidos del equipo real están pendientes de medir.
+
+## 3. Cambios implementados
+
+| Subsistema | Trabajo y dependencia | Decisión de implementación |
+| --- | --- | --- |
+| Carga | Repetir una transformación y una iluminación por cada copia idéntica consume ciclos en cada cuadro. | [weld.inc](../../wii/engine/weld.inc) identifica registros completos de 80 bytes iguales dentro de una sola submalla rígida. La tabla de 256 ranuras resuelve colisiones con comparación exacta. Solo se admiten lotes de 13 a 128 registros que conservan al menos 12 entradas. Se conserva el primer representante de cada registro, se remapean los tres índices de cada cara y se conserva el espacio reservado del vector. |
+| Poses, deformaciones y piel | Un índice distinto puede implicar pesos o deltas de animación distintos. | [geometry_memory.py](../../wii/engine/geometry_memory.py) excluye del cambio las mallas con poses, deformación WR, huesos o marca dinámica. La simulación y la animación se ejecutan en el mismo orden. |
+| Geometría y comandos | Los índices suelen ser constantes aunque el movimiento del barco o la cámara cambie el contenido de los vértices. | [gxlist.inc](../../wii/engine/gxlist.inc) conserva únicamente el encabezado y los cuatro índices de cada vértice. La clave incluye dirección del intervalo inmutable, base y longitud. Se reutiliza tras verlo por segunda vez. Los valores de posición, color, niebla y UV siguen actualizándose. |
+| Memoria y asincronía | La GPU puede seguir leyendo datos enviados por la CPU. | [lighting.inc](../../wii/engine/lighting.inc) y [raster.c](../../wii/engine/raster.c) mantienen las barreras al sobrescribir datos en uso. La lista se alinea a 32 bytes y se escribe en memoria una vez. El presupuesto de construcción es 64 KiB por vista. Hay diez páginas opcionales de 128 KiB y una tabla de 24 KiB. Se evitan expulsiones de listas durante su uso. |
+| GPU | El coste de copiar cadenas de comandos escala con el número de índices. | Desde 36 índices se permite la ruta indexada si la página es persistente. GX lee las listas y ejecuta la transformación de vista, la proyección, el muestreo y la composición TEV. Antes de invocar cada lista se siguen estableciendo los arreglos y el estado necesarios. Las llamadas siguen separadas para preservar orden, sombras y materiales. |
+| Iluminación | El modelo usa una curva cúbica de la normal, atenuación, reparto de sombra y tono medio, brillos y niebla radial. | [draw.inc](../../wii/engine/draw.inc) y [pairs05.inc](../../wii/engine/pairs05.inc) conservan los cálculos dependientes de la posición en Broadway. Reemplazarlos por Lambert fijo o por niebla basada solo en Z exigiría demostrar una equivalencia que no se ha establecido. GX combina los mapas de material con los pesos transferidos. |
+| Audio | Una cola de reverberación puede sonar después de que la entrada se calle. | [roompairs.inc](../../wii/engine/roompairs.inc) comprueba la entrada, los filtros y los tramos que van a leerse en las ocho líneas de retardo. Solo avanza los cursores sin mezclar si esos datos están a cero y los coeficientes son finitos. Los ecos futuros permanecen intactos. |
+
+### Sincronización y límites
+
+Se conserva la espera de página para impedir dibujar en el búfer que VI está leyendo. La copia del EFB al XFB y la barrera de final de cuadro protegen las páginas, texturas y sombras que se reutilizan. Eliminar esa barrera necesitaría seguimiento de propiedad de todos esos recursos. Usar listas reduce la escritura al FIFO en Broadway y desplaza lecturas a Hollywood. No implica que el tráfico total de memoria disminuya por la misma cantidad.
+
+La ruta instrumental [pipeline.py](../../wii/test/pipeline.py) separa tiempos de colisión y resolución, actualización de objetos, transformación con huesos, resto de transformaciones, iluminación y esperas. Registra lotes, enlaces de textura, cambios de configuración TEV, tamaños de los envíos y el tiempo de transición de cada nivel. La lectura de contadores físicos es opcional. El [procesador de comandos de Dolphin](https://github.com/dolphin-emu/dolphin/blob/master/Source/Core/VideoCommon/CommandProcessor.cpp#L154-L176) devuelve valores fijos para varios registros de métricas. No se atribuye tiempo cero a la GPU ni se deduce una tasa de fallos de caché a partir de esos registros.
+
+En una Wii física queda por determinar cuánto tiempo ocupa la GPU, cuánto tráfico de memoria se genera, qué tasa de fallos presentan las cachés de CPU y de vértices y cómo varía la carga durante la campaña. La comparación con capturas y secuencias originales de PS2 sigue pendiente. Las pruebas siguientes se centraron en la [iluminación de actores](RENDIMIENTO-LUCES.md) y los [picos del muelle](../performance/muelle.md).
