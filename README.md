@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="media/banner.svg" width="100%" alt="Sly Cooper para Wii · Proyecto de la trilogía">
+  <img src="media/banner.png" width="100%" alt="Sly Cooper para Wii · Proyecto de la trilogía">
 </p>
 
 <h1 align="center">Sly Cooper para Wii</h1>
