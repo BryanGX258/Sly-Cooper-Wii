@@ -60,5 +60,21 @@ struct CostScope{unsigned ix,t=now05();~CostScope(){cost05[ix]+=now05()-t;}};
    if(l.ru.z==0&&l.du.z==0)cost05[6]+=s.vertices.size()/10;
   }
   if(!nNear)cost05[8]+=s.vertices.size()/10;''')
+ if '--mix' in sys.argv:
+  s=s.replace('cost05[g_ptvDrawContext?0:s.cibnd?1:g.poseCount?2:g.pwarpGlob||o.warpType?3:g.fDynamic||o.fDynamic?4:s.vertices.size()<8?5:6]+=s.vertices.size()/10;', '(void)0;')
+  s=s.replace('if(saved)cost05[8]+=s.vertices.size()/10;', '''{unsigned flags=0;
+  for(int i=0;i<nNear;++i){auto& a=nearLights[i];auto& l=*a.l;
+   flags|=a.local||l.lightk==0?1:l.lightk==1?2:4;
+   if(l.ru.z!=0||l.du.z!=0)flags|=8;
+  }
+  cost05[flags&7]+=s.vertices.size()/10;
+  if(flags&8)cost05[8]+=s.vertices.size()/10;
+  }''').replace('if(saved)cost05[7]+=s.vertices.size()/10;', '')
+  s=s.replace('cost05[10]-=b->count;', 'cost05[10]-=b->count;')
+ if '--focus' in sys.argv:
+  s=s.replace('void setMist(', 'void setMist(')
+  at('const float offset=fogOffset,scale=fogScale,near2=fogNear2;', 'CostScope costFog{8};cost05[15]+=count;')
+  s=s.replace('cost05[8]+=now05()-a;', '')
+  s=s.replace('if(saved&&outsideView(low,high)){','if(saved&&outsideView(low,high)){cost05[16]+=s.vertices.size();')
  Path('Sly1-Release/qa_cost.cpp').write_text(s,encoding='utf8')
  if make.use(['-include','pch.h','-O3','-fno-math-errno','-fno-trapping-math','-c','Sly1-Release/qa_cost.cpp','-o','objects/qa_cost.o'],'qa_cost').returncode:raise RuntimeError(Path('logs/qa_cost.log').read_text()[-1200:])

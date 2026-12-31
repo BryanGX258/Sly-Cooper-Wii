@@ -91,6 +91,11 @@ enum class BatchState{Miss,Outside,Ready};
 // extrema of the entire AABB before walking the interleaved stream.
 template<bool Reciprocal> static __attribute__((noinline)) void setMist(
  Point* p,unsigned count,vec3 eye,float strength){
+ if(count>=14 && fogNear2>=1.e-8f){
+  fogPairs(p,count/2,eye,strength);
+  if((count&1)==0)return;
+  p+=count-1;count=1;
+ }
  const float offset=fogOffset,scale=fogScale,near2=fogNear2;
  const float alpha=g_pcm->rgbaFog.a,amount=fogMax;
  for(unsigned i=0;i<count;i++,p++){
@@ -168,5 +173,5 @@ static void remember(StaticBatch* b,const SUBGLOB& s,const RO& o,vec2 scroll,vec
  b->src=s.vertices.data();b->hidden=false;b->fogByte=-1;b->alpha=o.uAlpha;b->darken=o.darken;b->self=s.unSelfIllum;
  b->du=scroll.x;b->dv=scroll.y;b->model=o.model;
  b->low=low;b->high=high;b->fogId=atmosphere?fogRevision:0;b->uFog=o.uFog;
- memcpy(b->first,pts.data(),s.vertices.size()*sizeof(Point));
+ if(b->first!=drawPoints)memcpy(b->first,drawPoints,s.vertices.size()*sizeof(Point));
 }

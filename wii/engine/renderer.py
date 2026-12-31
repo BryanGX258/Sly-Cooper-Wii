@@ -43,8 +43,9 @@ def apply(name,buf):
   pre=re.sub(r'g_(\w+)Prpl.resize\([0-9]+\);',r'g_\1Prpl.clear();',pre)
   pre=re.sub(r'(\s+)(g_(\w+)Prpl)\[(g_\3Count)\] = \*',r'\1if(\4>=int(\2.size()))\2.resize(\4+16);\1\2[\4] = *',pre)
   draw=(here/'draw.inc').read_text().replace('// static lighting cache',(here/'lighting.inc').read_text())
+  draw=draw.replace('// paired calculations',(here/'pairs05.inc').read_text())
   draw=draw.replace('// fast byte stores',(here/'colors05.inc').read_text())
-  draw=draw.replace('// rigid transforms',(here/'rigid05.inc').read_text())
+  draw=draw.replace('// rigid transforms',(here/'rigidpairs.inc').read_text()+(here/'rigid05.inc').read_text())
   particle=s[s.index('namespace\n{\nstruct alignas(16) BLIPGPU'):s.index('\tif (s_ablipgpu.empty())')]+'}\n}\n'
   particle+=s[s.index('void DrawBlip(RPL* prplblip)'):s.index('\t// DrawBlipg selected')]+(here/'blip.inc').read_text()
   sort=s[s.index('void SortRenderRpl()'):s.index('inline bool compareZ')]

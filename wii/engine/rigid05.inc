@@ -9,6 +9,13 @@ static inline float smaller(float a,float b){
 template<bool Local> static __attribute__((noinline)) void rigid(
  Point* __restrict__ dst,vec3* __restrict__ normals,const VERTICE* __restrict__ src,unsigned count,
  const mat4& model,vec2 scroll,vec3& low,vec3& high){
+ if constexpr(!Local){
+  if(count>=12){
+   rigidPairs(dst,normals,src,count/2,model,scroll,low,high);
+   if(!(count&1u))return;
+   src+=count-1;dst+=count-1;normals+=count-1;count=1;
+  }
+ }
  const vec3 a(model[0]),b(model[1]),c(model[2]),d(model[3]);
  vec3 lo=low,hi=high;
  for(unsigned j=0;j<count;++j){

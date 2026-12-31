@@ -81,6 +81,7 @@ void DrawCelBorder(RPLCEL* r){
  if(!++draw){for(auto& p:projected)p.draw=0;++draw;}
  const auto* points=g.edgePoints.data();
  const size_t n=g.edgePoints.size();
+ selectPoses(set,g);
  const auto* aliases=mapping(g);
  const bool skinned=set&&!g_fDisableSkin&&!set->boneMatrices.empty();
  for(size_t i=0;i+3<n;i+=4){

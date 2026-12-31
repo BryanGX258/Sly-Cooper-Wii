@@ -15,9 +15,9 @@ def build():
  main=main.replace(' if(g_psw)DeleteWorld(g_psw);',' meter05::flush();if(g_psw)DeleteWorld(g_psw);')
  host=(make.here/'wii_host.c').read_text()
  idx=host.index('void cane_flip(')
- host=host[:idx]+'''unsigned meterWait05,meterGX05;
+ host=host[:idx]+'''unsigned meterWait05,meterGX05,meterDrain05;
 static inline unsigned stamp05(void){unsigned x;asm volatile("mftb %0":"=r"(x)::"memory");return x;}
-'''+host[idx:].replace(' awaitPage();',' unsigned t0=stamp05();awaitPage();meterWait05=stamp05()-t0;').replace(' GX_CopyDisp(dst,1);GX_DrawDone();',' unsigned t1=stamp05();GX_CopyDisp(dst,1);GX_DrawDone();meterGX05=stamp05()-t1;')
+'''+host[idx:].replace(' awaitPage();',' unsigned t0=stamp05();GX_DrawDone();meterDrain05=stamp05()-t0;t0=stamp05();awaitPage();meterWait05=stamp05()-t0;').replace(' GX_CopyDisp(dst,1);GX_DrawDone();',' unsigned t1=stamp05();GX_CopyDisp(dst,1);GX_DrawDone();meterGX05=stamp05()-t1;')
  Path('Sly1-Release/meter_main.cpp').write_text(main,encoding='utf8')
  Path('meter_host.c').write_text(host,encoding='utf8')
  for obj,flags in [('meter_main',['-include','pch.h','Sly1-Release/meter_main.cpp']),('meter_host',make.native.inc+['meter_host.c'])]:

@@ -145,6 +145,35 @@ void qaRun(){
   Path('Sly1-Release/qa_movie.cpp').write_text(fmv.replace('PlayCutscene(*info, skippable[i]);','(void)info; // route test skips queued movies'),encoding='utf8')
   if make.use(['-include','pch.h','-c','Sly1-Release/qa_movie.cpp','-o','objects/qa_movie.o'],'qa_movie').returncode:
    raise RuntimeError(Path('logs/qa_movie.log').read_text()[-950:])
+ if '--sweep' in sys.argv:
+  # Accumulate every interval on Broadway itself. The XFB carries one
+  # complete summary for each map, even if Dolphin drops intermediate dumps.
+  main=main.replace('    q5=qaTick();','''    q5=qaTick();
+    {
+      static unsigned spans[256],last,start,work,draw,count,over;
+      unsigned i=256u*qa_val[4]+qa_val[5];
+      if(!i){start=work=draw=count=over=0;qa_val[18]=0;}
+      unsigned end=qa_scan[4]-8;
+      if(i>=18 && i<end){
+       if(i==18)start=q0;
+       work+=q5-q0; draw+=q4-q3;
+       if(q5-q0>972000u)++over;
+      }
+      if(i>18 && i<=end && count<256)spans[count++]=q0-last;
+      if(i==end && count){
+       std::sort(spans,spans+count);
+       unsigned fields[]={count,q0-start,work,draw,spans[(count*95-1)/100],spans[count-1],over,spans[count/2]};
+       qa_val[18]=qa_val[19]=119;
+       for(unsigned j=0;j<8;j++)for(unsigned b=0;b<4;b++)qa_val[20+j*4+b]=fields[j]>>(24-8*b);
+      }
+      last=q0;
+    }''')
+ if '--pairs' in sys.argv:
+  import checkpairs
+  checkpairs.instrument(make)
+  main='extern "C" unsigned qaPairs[8];\n'+main.replace('    q5=qaTick();','''    q5=qaTick();
+    qa_val[18]=qa_val[19]=119;
+    for(int i=0;i<8;i++)for(int j=0;j<4;j++)qa_val[20+i*4+j]=qaPairs[i]>>(24-8*j);''')
  if '--cost' in sys.argv:
   import cost
   cost.instrument(make)
@@ -161,10 +190,24 @@ void qaRun(){
    raise SystemExit(1)
  rep={'main':'qa_main','wii_host':'qa_host'}
  if campaign:rep['fmv']='qa_movie'
+ if '--lockstep' in sys.argv:
+  # Rendering regression only. Never use this clock for performance comparisons.
+  clock=Path('Sly1-Release/clock.cpp').read_text(encoding='utf8')
+  assert clock.count('    pclock->dtReal = dt;')==1
+  clock=clock.replace('    pclock->dtReal = dt;', '    dt=1.f/30.f; pclock->dtReal = dt;')
+  Path('Sly1-Release/qa_clock.cpp').write_text(clock,encoding='utf8')
+  if make.use(['-include','pch.h','-c','Sly1-Release/qa_clock.cpp','-o','objects/qa_clock.o'],'qa_clock').returncode:
+   raise RuntimeError(Path('logs/qa_clock.log').read_text()[-950:])
+  rep['clock']='qa_clock'
  if '--sticks' in sys.argv:
   import pad05
   pad05.build(make)
   rep['Input']='qa_pad'
+ if '--pairs' in sys.argv:rep['render']='qa_pairs'
  if '--cost' in sys.argv:rep['render']='qa_cost'
- link.link(['objects/'+rep.get(n,n)+'.o' for n in sorted(make.all_names(),key=lambda k:k+'.o')],'campaignscan' if campaign else 'levelscan')
+ def obj(n):
+  if '--baseline-p1' in sys.argv and n in ('render','raster'):
+   return 'baselineP1/'+n+'.o'
+  return 'objects/'+rep.get(n,n)+'.o'
+ link.link([obj(n) for n in sorted(make.all_names(),key=lambda k:k+'.o')],'campaignscan' if campaign else 'levelscan')
 if __name__=='__main__':build('--campaign' in sys.argv)

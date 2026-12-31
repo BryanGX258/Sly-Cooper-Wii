@@ -581,6 +581,7 @@
    ]
   ]
  ],
+ "wii/engine/pairs05.inc": [],
  "wii/engine/probe.cpp": [
   [
    "src/Sly1-Release/sound.cpp",
@@ -760,6 +761,7 @@
  "wii/engine/raster.hpp": [],
  "wii/engine/renderer.py": [],
  "wii/engine/rigid05.inc": [],
+ "wii/engine/rigidpairs.inc": [],
  "wii/engine/saving.py": [
   [
    "src/Sly1-Release/save.cpp",
@@ -1349,6 +1351,8 @@
  "wii/test/campaign.py": [],
  "wii/test/campaign_headers.inc": [],
  "wii/test/check_levels.py": [],
+ "wii/test/checkframes.py": [],
+ "wii/test/checkpairs.py": [],
  "wii/test/compare.py": [],
  "wii/test/cost.py": [],
  "wii/test/grip_check.py": [],
@@ -1366,6 +1370,7 @@
  "wii/test/run.ps1": [],
  "wii/test/save_test.inc": [],
  "wii/test/sd.py": [],
+ "wii/test/sweep.py": [],
  "wii/test/trace.py": [
   [
    "src/Sly1-Release/sw.cpp",

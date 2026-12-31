@@ -59,8 +59,21 @@ static inline __attribute__((always_inline)) vec3 skin(vec3 x,vec3* n,const glm:
  }
  return blendBones(x,n,ids,w,bones,count);
 }
+// Most morph weights are zero. Snapshot their nonzero indices once
+// per draw, retaining the source order and current weights. A large
+// active set falls back to the general loop.
+static unsigned poseIds[32],activePoses;
+static inline void selectPoses(const GLOBSET* set,const GLOB& g){
+ activePoses=0;
+ if(!set||g_fDisablePoses||!g.poseCount)return;
+ unsigned total=std::min(unsigned(g.poseCount),unsigned(set->agPoses.size()));
+ for(unsigned i=0;i<total;++i)if(set->agPoses[i]){
+  if(activePoses==32){activePoses=33;return;}
+  poseIds[activePoses++]=i;
+ }
+}
 static inline vec3 pose(vec3 p,vec3* n,const GLOBSET* set,const GLOB& g,unsigned id){
- if(!g.poseCount||!set||g_fDisablePoses)return p;
+ if(!activePoses)return p;
  const auto& displacements=n?g.poseDpos:g.edgePoseDpos;
  const unsigned first=id*g.poseCount;
  if(first>=displacements.size())return p;
@@ -70,6 +83,15 @@ static inline vec3 pose(vec3 p,vec3* n,const GLOBSET* set,const GLOB& g,unsigned
  const auto* delta=displacements.data()+first;
  const auto* dn=normals?g.poseDnormal.data()+first:nullptr;
  const auto* weights=set->agPoses.data();
+ if(activePoses<=32){
+  for(unsigned j=0;j<activePoses;++j){
+   unsigned i=poseIds[j];if(i>=count)break;
+   const float w=weights[i];
+   p+=vec3(delta[i])*w;
+   if(i<normals)*n+=vec3(dn[i])*w;
+  }
+  return p;
+ }
  for(unsigned i=0;i<count;i++){
   const float w=weights[i];
   if(!w)continue;
@@ -80,11 +102,12 @@ static inline vec3 pose(vec3 p,vec3* n,const GLOBSET* set,const GLOB& g,unsigned
 }
 // fast byte stores
 static float fogNear2, fogOffset, fogScale, fogMax;
-static unsigned fogRevision;
+static unsigned fogRevision,viewAtmosphere;
 static void setupFog(){
  static vec3 eye;
  static float alpha;
  static int kind;
+ viewAtmosphere=g_fogType&&g_pcm->rgbaFog.a>0?pack(g_pcm->rgbaFog)|1u:0;
  float a=fabsf(g_pcm->sNearFog),b=fabsf(g_pcm->sFarFog);
  float offset=a,scale=1.f/std::max(b-a,1.e-6f);
  if(g_fogType==1){
@@ -163,6 +186,7 @@ static bool gather(const RO& op,const vec3& low,const vec3& high,bool dynamicOnl
   return nNear!=before;
  }
 }
+// paired calculations
 static void illuminate(Point& dst,vec3 n,vec4 base,float self,const RO& op,float mist){
  float sh=g_psw->lsmDefault.uShadow,mid=g_psw->lsmDefault.uMidtone+self*.000031f;
  vec3 hi(0.f);
@@ -197,7 +221,16 @@ static void illuminate(Point& dst,vec3 n,vec4 base,float self,const RO& op,float
 }
 static __attribute__((noinline)) void lightMesh(Point* __restrict__ dest,const vec3* __restrict__ norm,
  const VERTICE* __restrict__ verts,unsigned count,float self,const RO& op,bool useFog){
- for(unsigned j=0;j<count;j++){
+ unsigned j=0;
+ if(count>=10){
+  bool paired=true;
+  for(int i=0;i<nNear;i++)if(!nearLights[i].local&&nearLights[i].l->lightk>=LIGHTK_Frustrum){paired=false;break;}
+  if(paired){
+   shadePairs(dest,norm,verts,count/2,self,op,useFog);
+   j=count&~1u;
+  }
+ }
+ for(;j<count;j++){
   auto& p=dest[j];float f=useFog?fog(p.pos,op):0;
   illuminate(p,norm[j],verts[j].color,self,op,f);
  }
@@ -265,7 +298,7 @@ static void part(RPL& r,const SUBGLOB& s,const GLOBSET* set){
   volumeColor=pack({vec3(halfByte(v.r),halfByte(v.g),halfByte(v.b))*(o.darken/255.f),a});
  }
  bool localLight=o.fDynamic==1&&!g_ptvDrawContext&&o.trlk==TRLK_Dynamic;
- atmosphere=g_fogType&&g_pcm->rgbaFog.a>0&&!g_ptvDrawContext?pack(g_pcm->rgbaFog)|1u:0;
+ atmosphere=g_ptvDrawContext?0:viewAtmosphere;
  static std::vector<vec3> normals;bool lit=ambient&&specular;
  auto* saved=lit?lookup(s,g,o):nullptr;
  auto state=hit(saved,s,o,scroll);
@@ -273,12 +306,22 @@ static void part(RPL& r,const SUBGLOB& s,const GLOBSET* set){
  if(state==BatchState::Miss){
  vec3 low(1e36f),high(-1e36f);
  if(lit&&normals.size()<s.vertices.size())normals.resize(s.vertices.size());
- if(pts.size()<s.vertices.size())pts.resize(s.vertices.size());
- if(lit&&!s.cibnd&&!g.poseCount&&!o.warpType){
+ // Cached points have already been sent by value to the GX FIFO.
+ // Refill their previous allocation in place on a transform change.
+ // Mark it unavailable until all light, view and model checks succeed.
+ Point* output;
+ if(saved&&saved->src&&saved->first&&saved->count==s.vertices.size()){
+  saved->hidden=true;
+  output=saved->first;
+ }else{
+  if(pts.size()<s.vertices.size())pts.resize(s.vertices.size());
+  output=pts.data();
+ }
+ if(lit&&!s.cibnd&&!activePoses&&!o.warpType){
   auto xf=localLight?rigid<true>:rigid<false>;
-  xf(pts.data(),normals.data(),s.vertices.data(),s.vertices.size(),o.model,scroll,low,high);
+  xf(output,normals.data(),s.vertices.data(),s.vertices.size(),o.model,scroll,low,high);
  }else for(unsigned j=0;j<s.vertices.size();j++){
-  const auto& v=s.vertices[j];auto& p=pts[j];unsigned vid=s.baseVertex+j;
+  const auto& v=s.vertices[j];auto& p=output[j];unsigned vid=s.baseVertex+j;
   vec3 n=v.normal;
   vec3 x=pose(v.pos,&n,set,g,vid);
   if(s.cibnd)x=skin(x,lit?&n:nullptr,v.boneIndices,v.boneWeights,set);
@@ -308,10 +351,10 @@ static void part(RPL& r,const SUBGLOB& s,const GLOBSET* set){
    return;
   }
   if(gather(o,low,high))saved=nullptr;
-  lightMesh(pts.data(),normals.data(),s.vertices.data(),s.vertices.size(),s.unSelfIllum,o,atmosphere!=0);
+  lightMesh(output,normals.data(),s.vertices.data(),s.vertices.size(),s.unSelfIllum,o,atmosphere!=0);
  }
+ drawPoints=output;
  remember(saved,s,o,scroll,low,high);
- drawPoints=pts.data();
  }
  faces=s.indices.data();
  int old=blend;
@@ -334,6 +377,7 @@ void DrawMurkFill(int,int first,int n){gxdraw::draw(first,n,1,0,0);}
 void DrawGlob(RPL* p){
  if(!p||!p->pglob||!g_pcm)return;
  gxdraw::openView();
+ gxdraw::selectPoses(p->palo?&p->palo->globset:nullptr,*p->pglob);
  for(const auto& s:p->pglob->asubglob)gxdraw::part(*p,s,p->palo?&p->palo->globset:nullptr);
  // A queued relight completes here, as in the original DrawGlob. Subsequent
  // submissions still test active dynamic lights and fall back on any miss.
